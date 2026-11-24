@@ -1,55 +1,201 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import NaverConnectBar from "@/components/NaverConnectBar";
 import PreviewEditor from "@/components/PreviewEditor";
 import TopicStyleSelector, { type Selection } from "@/components/TopicStyleSelector";
-import { APP_MODE, generate, getHealth, publish, videoSrc } from "@/lib/agentClient";
+import {
+  APP_MODE,
+  generate,
+  getBusinessContext,
+  getHealth,
+  getNaverStatus,
+  getStoreProfile,
+  lintBlog,
+  loginNaver,
+  publish,
+  videoSrc,
+} from "@/lib/agentClient";
 import { CHANNELS, INDUSTRIES } from "@/lib/presets";
-import type { AgentHealth, Channel, GenerateResponse, PublishResult } from "@/lib/types";
+import type {
+  AgentHealth,
+  BusinessContextResponse,
+  Channel,
+  GenerateResponse,
+  NaverStatusResponse,
+  PublishResult,
+  StoreProfile,
+} from "@/lib/types";
 
 const STATUS_LABEL: Record<string, string> = {
-  ok: "✅ 발행 완료", dry_run: "🧪 검증 통과(Dry-run)", failed: "❌ 실패", skipped: "⏭️ 건너뜀",
+  ok: "✅ 발행 완료",
+  dry_run: "🧪 검증 통과(Dry-run)",
+  failed: "❌ 실패",
+  skipped: "⏭️ 건너뜀",
 };
 
 export default function Home() {
   const [sel, setSel] = useState<Selection>({
-    industryId: INDUSTRIES[0].id, topic: INDUSTRIES[0].topics[0], style: "info", brandName: "", extra: "",
+    industryId: INDUSTRIES[0].id,
+    topic: INDUSTRIES[0].topics[0],
+    style: "info",
+    brandName: "",
+    extra: "",
   });
   const [gen, setGen] = useState<GenerateResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [channels, setChannels] = useState<Channel[]>(["instagram", "youtube", "threads", "naver_blog"]);
+  const [channels, setChannels] = useState<Channel[]>([
+    "instagram",
+    "youtube",
+    "threads",
+    "naver_blog",
+  ]);
   const [dryRun, setDryRun] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [results, setResults] = useState<PublishResult[]>([]);
   const [health, setHealth] = useState<AgentHealth | null>(null);
+  const [naverStatus, setNaverStatus] = useState<NaverStatusResponse | null>(null);
+  const [storeProfile, setStoreProfile] = useState<StoreProfile | null>(null);
+  const [businessContext, setBusinessContext] = useState<BusinessContextResponse | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
 
-  useEffect(() => { getHealth().then(setHealth); }, []);
+  const refreshStatus = useCallback(async () => {
+    const [h, ns] = await Promise.all([
+      getHealth(),
+      getNaverStatus().catch(() => null),
+    ]);
+    setHealth(h);
+    setNaverStatus(ns);
+  }, []);
+
+  useEffect(() => {
+    refreshStatus();
+    getStoreProfile()
+      .then((prof) => {
+        setStoreProfile(prof);
+        if (prof.store_name) {
+          setSel((prev) =>
+            prev.brandName ? prev : { ...prev, brandName: prof.store_name }
+          );
+        }
+      })
+      .catch(() => {});
+
+    getBusinessContext()
+      .then((biz) => {
+        setBusinessContext(biz);
+        if (!biz.exists) return;
+        const matchedInd = INDUSTRIES.find((i) => i.label === biz.business_type);
+        setSel((prev) => ({
+          ...prev,
+          industryId: matchedInd ? matchedInd.id : prev.industryId,
+          topic:
+            biz.recommended_topics[0] ??
+            (matchedInd ? matchedInd.topics[0] : prev.topic),
+          brandName: biz.brand_name || prev.brandName,
+        }));
+      })
+      .catch(() => {});
+  }, [refreshStatus]);
+
   const agentDown = APP_MODE === "local" && !health;
 
   async function onGenerate() {
-    setLoading(true); setError(null); setResults([]);
+    setLoading(true);
+    setError(null);
+    setResults([]);
+    setRecoveryNotice(null);
     try {
       const industry = INDUSTRIES.find((i) => i.id === sel.industryId)!;
-      setGen(await generate({
-        business_type: industry.label, topic: sel.topic, style: sel.style,
-        brand_name: sel.brandName, extra_context: sel.extra, render_video: true,
-      }));
+      setGen(
+        await generate({
+          business_type: industry.label,
+          topic: sel.topic,
+          style: sel.style,
+          brand_name: sel.brandName,
+          extra_context: sel.extra,
+          render_video: true,
+        })
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "알 수 없는 오류");
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function onPublish() {
     if (!gen) return;
-    if (!dryRun && !confirm("선택한 채널에 실제로 발행합니다. 계속할까요?")) return;
-    setPublishing(true); setError(null);
+    const naverMode = gen.content.blog.naver_options?.mode ?? "draft";
+    const dailyWarning =
+      !dryRun &&
+      channels.includes("naver_blog") &&
+      naverMode !== "draft" &&
+      (naverStatus?.today_publish_count ?? 0) >= 2;
+
+    if (!dryRun) {
+      const confirmMsg = dailyWarning
+        ? `오늘 이미 네이버 블로그에 ${naverStatus?.today_publish_count ?? 2}건 이상 발행했어요. 하루 2건 이상 연속 발행은 검색 노출에 불리할 수 있어 임시저장이나 예약발행을 권장합니다.\n\n그래도 선택한 채널에 발행할까요?`
+        : "선택한 채널에 실제로 발행(또는 임시저장)합니다. 계속할까요?";
+      if (!confirm(confirmMsg)) return;
+    }
+
+    setPublishing(true);
+    setError(null);
+    setRecoveryNotice(null);
     try {
-      const res = await publish({ job_id: gen.job_id, channels, content: gen.content, dry_run: dryRun });
+      const res = await publish({
+        job_id: gen.job_id,
+        channels,
+        content: gen.content,
+        dry_run: dryRun,
+      });
       setResults(res.results);
+      await refreshStatus();
     } catch (e) {
       setError(e instanceof Error ? e.message : "발행 중 오류");
-    } finally { setPublishing(false); }
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleCopyFallback() {
+    if (!gen) return;
+    try {
+      const blog = gen.content.blog;
+      const lint = await lintBlog({
+        title: blog.title,
+        body_markdown: blog.body_markdown,
+        tags: blog.tags,
+        images: blog.images,
+      });
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        const item = new ClipboardItem({
+          "text/html": new Blob([lint.html_preview], { type: "text/html" }),
+          "text/plain": new Blob([`${blog.title}\n\n${blog.body_markdown}`], {
+            type: "text/plain",
+          }),
+        });
+        await navigator.clipboard.write([item]);
+      } else {
+        await navigator.clipboard.writeText(`${blog.title}\n\n${blog.body_markdown}`);
+      }
+      setRecoveryNotice("서식 포함 원고를 클립보드에 복사했습니다. 네이버 글쓰기 창에 Ctrl+V로 붙여넣으세요.");
+    } catch {
+      setRecoveryNotice("클립보드 복사에 실패했습니다.");
+    }
+  }
+
+  async function handleQuickRelogin() {
+    setRecoveryNotice("크롬 창이 열리면 네이버 로그인을 완료해 주세요...");
+    try {
+      const res = await loginNaver();
+      setRecoveryNotice(res.message);
+      await refreshStatus();
+    } catch (e) {
+      setRecoveryNotice(e instanceof Error ? e.message : "로그인 실패");
+    }
   }
 
   const toggle = (c: Channel) =>
@@ -60,15 +206,24 @@ export default function Home() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-2xl font-extrabold">올인원 AI 마케팅 자동화</h1>
-          <p className="text-sm text-slate-500">주제와 스타일만 고르면 숏폼·쓰레드·블로그를 한 번에.</p>
+          <p className="text-sm text-slate-500">
+            주제와 스타일만 고르면 숏폼·쓰레드·블로그를 한 번에.
+          </p>
         </div>
         <div className="flex gap-2 text-xs">
-          <span className={`rounded-full px-3 py-1 font-semibold ${APP_MODE === "demo" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
+          <span
+            className={`rounded-full px-3 py-1 font-semibold ${
+              APP_MODE === "demo"
+                ? "bg-amber-100 text-amber-800"
+                : "bg-emerald-100 text-emerald-800"
+            }`}
+          >
             {APP_MODE === "demo" ? "데모 모드" : "로컬 모드"}
           </span>
           {health && (
             <span className="rounded-full bg-slate-200 px-3 py-1">
-              AI {health.ai_configured ? "연결" : "Mock"} · FFmpeg {health.ffmpeg ? "OK" : "없음"}
+              AI {health.ai_configured ? "연결" : "Mock"} · FFmpeg{" "}
+              {health.ffmpeg ? "OK" : "없음"}
             </span>
           )}
         </div>
@@ -85,46 +240,197 @@ export default function Home() {
         </div>
       )}
 
-      <TopicStyleSelector value={sel} onChange={setSel} onSubmit={onGenerate} loading={loading} />
+      <NaverConnectBar
+        status={naverStatus}
+        profile={storeProfile}
+        businessContext={businessContext}
+        onStatusRefresh={refreshStatus}
+        onProfileSaved={(prof) => {
+          setStoreProfile(prof);
+          if (prof.store_name && !sel.brandName) {
+            setSel((prev) => ({ ...prev, brandName: prof.store_name }));
+          }
+        }}
+        onBusinessContextSaved={(biz) => {
+          setBusinessContext(biz);
+          getStoreProfile().then(setStoreProfile).catch(() => {});
+          const matchedInd = INDUSTRIES.find((i) => i.label === biz.business_type);
+          setSel((prev) => ({
+            ...prev,
+            industryId: matchedInd ? matchedInd.id : prev.industryId,
+            topic:
+              biz.recommended_topics[0] ??
+              (matchedInd ? matchedInd.topics[0] : prev.topic),
+            brandName: biz.brand_name || prev.brandName,
+          }));
+        }}
+      />
 
-      {error && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+      {(() => {
+        const curInd = INDUSTRIES.find((i) => i.id === sel.industryId);
+        const matchesMd = Boolean(
+          businessContext?.exists && curInd?.label === businessContext.business_type
+        );
+        return (
+          <TopicStyleSelector
+            value={sel}
+            onChange={setSel}
+            onSubmit={onGenerate}
+            loading={loading}
+            customTopics={matchesMd ? businessContext?.recommended_topics : undefined}
+            businessBadge={matchesMd ? businessContext?.brand_name : undefined}
+          />
+        );
+      })()}
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       {gen && (
         <>
           {gen.warnings.map((w) => (
-            <div key={w} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{w}</div>
+            <div
+              key={w}
+              className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"
+            >
+              {w}
+            </div>
           ))}
-          <PreviewEditor content={gen.content} videoSrc={videoSrc(gen.video_url)} onChange={(content) => setGen({ ...gen, content })} />
+          <PreviewEditor
+            jobId={gen.job_id}
+            content={gen.content}
+            videoSrc={videoSrc(gen.video_url)}
+            naverStatus={naverStatus}
+            storeProfile={storeProfile}
+            onChange={(content) => setGen({ ...gen, content })}
+          />
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="mb-3 text-lg font-bold">3. 원클릭 발행</h2>
             <div className="mb-3 flex flex-wrap gap-3">
-              {CHANNELS.map((c) => (
-                <label key={c.id} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={channels.includes(c.id)} onChange={() => toggle(c.id)} />
-                  {c.label}
-                  {health && !health.configured_channels[c.id] && <span className="text-xs text-red-500">(키 미설정)</span>}
-                </label>
-              ))}
+              {CHANNELS.map((c) => {
+                const naverConnected =
+                  c.id === "naver_blog" && naverStatus?.state === "connected";
+                const missingKey =
+                  health && !health.configured_channels[c.id] && !naverConnected;
+                return (
+                  <label key={c.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={channels.includes(c.id)}
+                      onChange={() => toggle(c.id)}
+                    />
+                    {c.label}
+                    {missingKey && (
+                      <span className="text-xs text-red-500">(미연결)</span>
+                    )}
+                  </label>
+                );
+              })}
             </div>
             <label className="mb-4 flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => setDryRun(e.target.checked)}
+              />
               Dry-run (검증만 하고 실제 업로드는 하지 않음)
             </label>
             <button
               onClick={onPublish}
               disabled={publishing || channels.length === 0}
-              className={`w-full rounded-xl py-3 font-bold text-white disabled:opacity-50 ${dryRun ? "bg-slate-700 hover:bg-slate-800" : "bg-rose-600 hover:bg-rose-700"}`}
+              className={`w-full rounded-xl py-3 font-bold text-white disabled:opacity-50 ${
+                dryRun
+                  ? "bg-slate-700 hover:bg-slate-800"
+                  : "bg-rose-600 hover:bg-rose-700"
+              }`}
             >
-              {publishing ? "처리 중…" : dryRun ? "🧪 검증 실행" : "🚀 4대 채널에 실제 발행"}
+              {publishing
+                ? "처리 중…"
+                : dryRun
+                  ? "🧪 검증 실행"
+                  : "🚀 선택한 채널에 실행"}
             </button>
+            {recoveryNotice && (
+              <div className="mt-3 rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">
+                {recoveryNotice}
+              </div>
+            )}
             {results.length > 0 && (
               <ul className="mt-4 space-y-2 text-sm">
                 {results.map((r) => (
                   <li key={r.channel} className="rounded-lg bg-slate-50 p-3">
-                    <b>{CHANNELS.find((c) => c.id === r.channel)?.label}</b> — {STATUS_LABEL[r.status]}
-                    <div className="text-slate-500">{r.message}</div>
-                    {r.url && <a href={r.url} target="_blank" rel="noreferrer" className="text-brand underline">{r.url}</a>}
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        <b>{CHANNELS.find((c) => c.id === r.channel)?.label}</b> —{" "}
+                        {STATUS_LABEL[r.status]}
+                      </span>
+                      {r.error_code && (
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+                          {r.error_code}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-slate-600">{r.message}</div>
+                    {r.url && (
+                      <a
+                        href={r.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 inline-block text-brand underline"
+                      >
+                        {r.url}
+                      </a>
+                    )}
+                    {r.action_hint && (
+                      <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                        {r.action_hint === "relogin" && (
+                          <button
+                            type="button"
+                            onClick={handleQuickRelogin}
+                            className="rounded-md bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700"
+                          >
+                            네이버 다시 로그인
+                          </button>
+                        )}
+                        {r.action_hint === "copy_html" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleCopyFallback}
+                              className="rounded-md bg-brand px-2.5 py-1 font-semibold text-white hover:bg-brand-dark"
+                            >
+                              서식 포함 복사 (붙여넣기용)
+                            </button>
+                            <a
+                              href={
+                                naverStatus?.blog_id
+                                  ? `https://blog.naver.com/${naverStatus.blog_id}?Redirect=Write`
+                                  : "https://section.blog.naver.com"
+                              }
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700"
+                            >
+                              네이버 글쓰기 열기
+                            </a>
+                          </>
+                        )}
+                        {r.action_hint === "install_chrome" && (
+                          <a
+                            href="https://www.google.com/chrome/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-md bg-slate-800 px-2.5 py-1 font-semibold text-white"
+                          >
+                            Chrome 설치 페이지 열기
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

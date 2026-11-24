@@ -17,6 +17,7 @@ export const INDUSTRIES: { id: string; label: string; topics: string[] }[] = [
   { id: "shop", label: "온라인 쇼핑몰", topics: ["이번 주 신상 소개", "사이즈 고르는 법", "배송·교환 안내", "리뷰 베스트 모음"] },
   { id: "edu", label: "학원·교육", topics: ["우리 아이 공부 습관 만들기", "상담 신청 안내", "수강생 성장 사례", "방학 특강 소개"] },
   { id: "fitness", label: "헬스·필라테스", topics: ["초보자 운동 루틴", "체험 수업 안내", "자세 교정 팁", "회원 변화 후기"] },
+  { id: "fortune", label: "운세·사주", topics: ["이번 달 띠별 운세", "사주 상담 전 준비할 것", "타로로 보는 연애·직장 흐름", "1:1 운세 상담 안내"] },
 ];
 
 export const CHANNELS: { id: Channel; label: string; needs: string }[] = [
