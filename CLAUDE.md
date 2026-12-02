@@ -36,6 +36,7 @@ apps/web   (Next.js 14, TS, Tailwind)  ──HTTP JSON──▶  apps/agent (Fas
 | 공동 | 전원 | 계약·설정 | `apps/agent/core/**`, `apps/web/src/lib/types.ts`, `CLAUDE.md` |
 
 > **현재 스프린트 포커스**: A(박영준)=쓰레드(글 생성 품질·업로더·웹 폴링 UI), B(이세림)=Flow 영상 자동화. 디렉토리 소유권은 위 표 그대로. 오늘 할 일: `docs/drafts/` 의 today 문서.
+> **역할별 상세 업무 지시서는 `docs/roles/`** (`A_web_publish.md` / `B_ai_video.md` / `C_infra_review.md`, 공통은 `README.md`). 에이전트는 자기 역할 파일을 읽고 끝까지 수행한다. 연습 콘텐츠 주제는 "마케팅 자동화".
 > 1차 배정이며 킥오프에서 바뀔 수 있다. 바뀌면 이 표와 `.claude/team.json` 을 같이 고친다.
 > **키·계정은 C, 코드는 A·B**: 플랫폼 앱 등록·토큰 발급·Supabase 프로젝트 생성은 C 가 하고, A·B 는 `.env.example` 의 변수 이름만 보고 코드를 짠다.
 
