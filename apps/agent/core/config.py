@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AGENT_DIR = Path(__file__).resolve().parent.parent
@@ -43,6 +44,12 @@ class Settings(BaseSettings):
     tts_voice: str = "ko-KR-SunHiNeural"
     image_provider: str = "none"
 
+    # Video (Google Flow) — 약관 확인 전에는 fake 가 기본 (CLAUDE.md §5-9)
+    video_provider: Literal["fake", "flow_web"] = "fake"
+    flow_profile_dir: str = "apps/agent/.flow_profile"
+    flow_clip_timeout_sec: int = Field(300, gt=0)
+    flow_scene_count: int = Field(4, ge=3, le=5)  # 30초 ≈ 장면 4개 × ~8초, 크레딧 상한
+
     # Instagram
     ig_user_id: str = ""
     ig_access_token: str = ""
@@ -76,6 +83,10 @@ class Settings(BaseSettings):
     @property
     def profile_dir(self) -> Path:
         return _resolve(self.naver_profile_dir)
+
+    @property
+    def flow_profile(self) -> Path:
+        return _resolve(self.flow_profile_dir)
 
     @property
     def assets_dir(self) -> Path:
