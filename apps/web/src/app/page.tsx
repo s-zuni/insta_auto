@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import LicenseOnboardingModal from "@/components/LicenseOnboardingModal";
 import PreviewEditor from "@/components/PreviewEditor";
+import {
+  clearStoredKey, loadStoredKey, storeKey, verifyLicense, type LicenseInfo,
+} from "@/lib/licenseClient";
 import TopicStyleSelector, { type Selection } from "@/components/TopicStyleSelector";
 import { APP_MODE, generate, getHealth, publish, videoSrc } from "@/lib/agentClient";
 import { CHANNELS, INDUSTRIES } from "@/lib/presets";
@@ -24,8 +28,41 @@ export default function Home() {
   const [results, setResults] = useState<PublishResult[]>([]);
   const [health, setHealth] = useState<AgentHealth | null>(null);
 
-  useEffect(() => { getHealth().then(setHealth); }, []);
+  const [license, setLicense] = useState<LicenseInfo | null>(null);
+  const [licenseChecked, setLicenseChecked] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const h = await getHealth();
+      if (cancelled) return;
+      setHealth(h);
+      // Agent 가 이미 유효(또는 검사 불필요)로 판단하면 모달 생략
+      if (h && h.license !== "invalid") { setLicenseChecked(true); return; }
+      const stored = loadStoredKey();
+      if (stored) {
+        const res = await verifyLicense(stored);
+        if (cancelled) return;
+        if (res.ok) setLicense(res.info); else clearStoredKey();
+      }
+      setLicenseChecked(true);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const agentLicensed = !!health && health.license !== "invalid";
+  const needsLicense = licenseChecked && !license && !agentLicensed;
   const agentDown = APP_MODE === "local" && !health;
+
+  function onActivated(key: string, info: LicenseInfo) {
+    storeKey(key);
+    setLicense(info);
+  }
+  function onDeactivate() {
+    if (!confirm("이 PC 에서 라이선스를 해제할까요? 다시 입력해야 사용할 수 있어요.")) return;
+    clearStoredKey();
+    setLicense(null);
+  }
 
   async function onGenerate() {
     setLoading(true); setError(null); setResults([]);
@@ -66,6 +103,14 @@ export default function Home() {
           <span className={`rounded-full px-3 py-1 font-semibold ${APP_MODE === "demo" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
             {APP_MODE === "demo" ? "데모 모드" : "로컬 모드"}
           </span>
+          {license && (
+            <button
+              onClick={onDeactivate} title="클릭하면 라이선스를 해제합니다"
+              className="rounded-full bg-sky-100 px-3 py-1 font-semibold text-sky-800 hover:bg-sky-200"
+            >
+              {license.plan === "pro" ? "PRO" : "DEMO"} · ~{license.expires}
+            </button>
+          )}
           {health && (
             <span className="rounded-full bg-slate-200 px-3 py-1">
               AI {health.ai_configured ? "연결" : "Mock"} · FFmpeg {health.ffmpeg ? "OK" : "없음"}
@@ -132,6 +177,7 @@ export default function Home() {
           </section>
         </>
       )}
+      {needsLicense && <LicenseOnboardingModal onActivated={onActivated} />}
     </main>
   );
 }
