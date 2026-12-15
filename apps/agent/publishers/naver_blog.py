@@ -14,6 +14,7 @@ import sys
 
 from ..core.config import settings
 from ..core.schemas import BlogContent, PublishResult
+from ._common import explain_error
 
 SELECTORS = {
     "editor_frame": "iframe#mainFrame",
@@ -44,7 +45,7 @@ def validate(c: BlogContent) -> list[str]:
     if len(c.body_markdown.strip()) < 300:
         errs.append("본문이 너무 짧습니다 (300자 미만)")
     if not settings.naver_blog_id:
-        errs.append("NAVER_BLOG_ID 미설정")
+        errs.append("NAVER_BLOG_ID 가 설정되지 않았어요")
     return errs
 
 
@@ -106,7 +107,7 @@ async def publish(content: BlogContent, dry_run: bool = True) -> PublishResult:
         await page.wait_for_load_state("networkidle", timeout=20000)
         return PublishResult(channel="naver_blog", status="ok", url=page.url, message="발행 클릭 완료 (결과 URL 확인 필요)")
     except Exception as e:  # noqa: BLE001
-        return PublishResult(channel="naver_blog", status="failed", message=f"{type(e).__name__}: {e}")
+        return PublishResult(channel="naver_blog", status="failed", message=explain_error(e))
     finally:
         if ctx:
             await ctx.close()
