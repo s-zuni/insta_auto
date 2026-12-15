@@ -8,12 +8,16 @@ import {
 } from "@/lib/licenseClient";
 import TopicStyleSelector, { type Selection } from "@/components/TopicStyleSelector";
 import { APP_MODE, generate, getHealth, publish, videoSrc } from "@/lib/agentClient";
+import { useVideoStatus, type VideoState } from "@/lib/useVideoStatus";
 import { CHANNELS, INDUSTRIES } from "@/lib/presets";
 import type { AgentHealth, Channel, GenerateResponse, PublishResult } from "@/lib/types";
 
 const STATUS_LABEL: Record<string, string> = {
   ok: "✅ 발행 완료", dry_run: "🧪 검증 통과(Dry-run)", failed: "❌ 실패", skipped: "⏭️ 건너뜀",
 };
+
+/** 영상이 있어야 발행할 수 있는 채널 (쓰레드·블로그는 영상과 무관하게 바로 발행 가능) */
+const VIDEO_CHANNELS: Channel[] = ["instagram", "youtube"];
 
 export default function Home() {
   const [sel, setSel] = useState<Selection>({
@@ -27,6 +31,14 @@ export default function Home() {
   const [publishing, setPublishing] = useState(false);
   const [results, setResults] = useState<PublishResult[]>([]);
   const [health, setHealth] = useState<AgentHealth | null>(null);
+
+  const video = useVideoStatus(gen);
+  const videoReady = video.status === "ready";
+  const videoReason: Record<string, string> = {
+    pending: "영상 생성 중", failed: "영상 생성 실패", none: "영상 없음", ready: "",
+  };
+  // 영상이 준비되지 않았다면 인스타·유튜브는 발행 대상에서 뺀다
+  const effectiveChannels = channels.filter((c) => videoReady || !VIDEO_CHANNELS.includes(c));
 
   const [license, setLicense] = useState<LicenseInfo | null>(null);
   const [licenseChecked, setLicenseChecked] = useState(false);
@@ -82,7 +94,7 @@ export default function Home() {
     if (!dryRun && !confirm("선택한 채널에 실제로 발행합니다. 계속할까요?")) return;
     setPublishing(true); setError(null);
     try {
-      const res = await publish({ job_id: gen.job_id, channels, content: gen.content, dry_run: dryRun });
+      const res = await publish({ job_id: gen.job_id, channels: effectiveChannels, content: gen.content, dry_run: dryRun });
       setResults(res.results);
     } catch (e) {
       setError(e instanceof Error ? e.message : "발행 중 오류");
@@ -139,18 +151,26 @@ export default function Home() {
           {gen.warnings.map((w) => (
             <div key={w} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{w}</div>
           ))}
-          <PreviewEditor content={gen.content} videoSrc={videoSrc(gen.video_url)} onChange={(content) => setGen({ ...gen, content })} />
+          <VideoStatusBanner video={video} />
+          <PreviewEditor content={gen.content} videoSrc={videoSrc(video.videoUrl)} videoStatus={video.status} onChange={(content) => setGen({ ...gen, content })} />
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="mb-3 text-lg font-bold">3. 원클릭 발행</h2>
             <div className="mb-3 flex flex-wrap gap-3">
-              {CHANNELS.map((c) => (
-                <label key={c.id} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={channels.includes(c.id)} onChange={() => toggle(c.id)} />
+              {CHANNELS.map((c) => {
+                const locked = VIDEO_CHANNELS.includes(c.id) && !videoReady;
+                return (
+                <label key={c.id} className={`flex items-center gap-2 text-sm ${locked ? "text-slate-400" : ""}`}>
+                  <input
+                    type="checkbox" checked={!locked && channels.includes(c.id)} disabled={locked}
+                    onChange={() => toggle(c.id)}
+                  />
                   {c.label}
+                  {locked && <span className="text-xs text-amber-600">({videoReason[video.status]} — 영상이 끝나면 선택할 수 있어요)</span>}
                   {health && !health.configured_channels[c.id] && <span className="text-xs text-red-500">(키 미설정)</span>}
                 </label>
-              ))}
+                );
+              })}
             </div>
             <label className="mb-4 flex items-center gap-2 text-sm">
               <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
@@ -158,10 +178,10 @@ export default function Home() {
             </label>
             <button
               onClick={onPublish}
-              disabled={publishing || channels.length === 0}
+              disabled={publishing || effectiveChannels.length === 0}
               className={`w-full rounded-xl py-3 font-bold text-white disabled:opacity-50 ${dryRun ? "bg-slate-700 hover:bg-slate-800" : "bg-rose-600 hover:bg-rose-700"}`}
             >
-              {publishing ? "처리 중…" : dryRun ? "🧪 검증 실행" : "🚀 4대 채널에 실제 발행"}
+              {publishing ? "처리 중…" : dryRun ? `🧪 검증 실행 (${effectiveChannels.length}개 채널)` : `🚀 선택한 ${effectiveChannels.length}개 채널에 실제 발행`}
             </button>
             {results.length > 0 && (
               <ul className="mt-4 space-y-2 text-sm">
@@ -179,5 +199,34 @@ export default function Home() {
       )}
       {needsLicense && <LicenseOnboardingModal onActivated={onActivated} />}
     </main>
+  );
+}
+
+/** 영상 진행 상태 안내 — 텍스트(쓰레드·블로그)는 영상과 무관하게 먼저 쓸 수 있다 */
+function VideoStatusBanner({ video }: { video: VideoState }) {
+  if (video.status === "none") return null;
+  const style = {
+    pending: "border-sky-200 bg-sky-50 text-sky-800",
+    ready: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    failed: "border-red-200 bg-red-50 text-red-700",
+  }[video.status];
+  return (
+    <div role="status" className={`rounded-xl border p-3 text-sm ${style}`}>
+      {video.status === "pending" && (
+        <>
+          <b>🎬 영상을 만드는 중이에요 (몇 분 걸려요).</b> 생성 중에는 크롬 창을 건드리지 마세요.
+          <div className="mt-1 text-xs">
+            쓰레드·블로그 글은 지금 바로 고치고 발행할 수 있어요. 인스타·유튜브는 영상이 끝나면 선택할 수 있어요.
+          </div>
+        </>
+      )}
+      {video.status === "ready" && <b>✅ 영상이 준비됐어요. 확인한 뒤 인스타·유튜브도 발행할 수 있어요.</b>}
+      {video.status === "failed" && (
+        <>
+          <b>❌ 영상 생성에 실패했어요.</b> 쓰레드·블로그는 그대로 발행할 수 있어요.
+        </>
+      )}
+      {video.message && <div className="mt-1 text-xs opacity-80">{video.message}</div>}
+    </div>
   );
 }

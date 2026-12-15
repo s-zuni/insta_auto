@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..core.config import settings
 from ..core.schemas import PublishResult, ShortsContent
+from ._common import explain_error, video_precondition
 
 MAX_SECONDS = 60
 
@@ -44,17 +45,17 @@ def _upload_sync(video: Path, body: dict) -> str:
 
 
 async def publish(shorts: ShortsContent, video_path: Path | None, dry_run: bool = True) -> PublishResult:
-    if not video_path or not Path(video_path).exists():
-        return PublishResult(channel="youtube", status="failed", message="영상 파일이 없습니다 (먼저 영상 생성 필요)")
+    if (skip := video_precondition("youtube", video_path)) is not None:
+        return skip
     if shorts.duration_sec and shorts.duration_sec > MAX_SECONDS:
         return PublishResult(channel="youtube", status="failed", message=f"Shorts는 {MAX_SECONDS}초 이하여야 합니다 ({shorts.duration_sec:.0f}초)")
     body = build_metadata(shorts)
     if dry_run:
         return PublishResult(channel="youtube", status="dry_run", message=f"제목 '{body['snippet']['title']}' / 공개범위 {settings.yt_privacy}")
     if not (settings.yt_client_id and settings.yt_client_secret and settings.yt_refresh_token):
-        return PublishResult(channel="youtube", status="failed", message="YT_CLIENT_ID/SECRET/REFRESH_TOKEN 미설정")
+        return PublishResult(channel="youtube", status="failed", message="유튜브 키(YT_CLIENT_ID / YT_CLIENT_SECRET / YT_REFRESH_TOKEN)가 설정되지 않았어요. 이승준에게 문의해 주세요.")
     try:
         vid = await asyncio.to_thread(_upload_sync, Path(video_path), body)
         return PublishResult(channel="youtube", status="ok", url=f"https://youtube.com/shorts/{vid}", message="업로드 완료")
     except Exception as e:  # noqa: BLE001
-        return PublishResult(channel="youtube", status="failed", message=f"{type(e).__name__}: {e}")
+        return PublishResult(channel="youtube", status="failed", message=explain_error(e))
