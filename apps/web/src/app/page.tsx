@@ -1,8 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import LicenseOnboardingModal from "@/components/LicenseOnboardingModal";
 import NaverConnectBar from "@/components/NaverConnectBar";
 import PreviewEditor from "@/components/PreviewEditor";
+import {
+  clearStoredKey, loadStoredKey, storeKey, verifyLicense, type LicenseInfo,
+} from "@/lib/licenseClient";
 import TopicStyleSelector, { type Selection } from "@/components/TopicStyleSelector";
 import {
   APP_MODE,
@@ -16,6 +20,7 @@ import {
   publish,
   videoSrc,
 } from "@/lib/agentClient";
+import { useVideoStatus, type VideoState } from "@/lib/useVideoStatus";
 import { CHANNELS, INDUSTRIES } from "@/lib/presets";
 import type {
   AgentHealth,
@@ -33,6 +38,9 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "❌ 실패",
   skipped: "⏭️ 건너뜀",
 };
+
+/** 영상이 있어야 발행할 수 있는 채널 (쓰레드·블로그는 영상과 무관하게 바로 발행 가능) */
+const VIDEO_CHANNELS: Channel[] = ["instagram", "youtube"];
 
 export default function Home() {
   const [sel, setSel] = useState<Selection>({
@@ -67,10 +75,10 @@ export default function Home() {
     ]);
     setHealth(h);
     setNaverStatus(ns);
+    return h;
   }, []);
 
   useEffect(() => {
-    refreshStatus();
     getStoreProfile()
       .then((prof) => {
         setStoreProfile(prof);
@@ -97,9 +105,50 @@ export default function Home() {
         }));
       })
       .catch(() => {});
+  }, []);
+
+  const video = useVideoStatus(gen);
+  const videoReady = video.status === "ready";
+  const videoReason: Record<string, string> = {
+    pending: "영상 생성 중", failed: "영상 생성 실패", none: "영상 없음", ready: "",
+  };
+  // 영상이 준비되지 않았다면 인스타·유튜브는 발행 대상에서 뺀다
+  const effectiveChannels = channels.filter((c) => videoReady || !VIDEO_CHANNELS.includes(c));
+
+  const [license, setLicense] = useState<LicenseInfo | null>(null);
+  const [licenseChecked, setLicenseChecked] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const h = await refreshStatus();
+      if (cancelled) return;
+      // Agent 가 이미 유효(또는 검사 불필요)로 판단하면 모달 생략
+      if (h && h.license !== "invalid") { setLicenseChecked(true); return; }
+      const stored = loadStoredKey();
+      if (stored) {
+        const res = await verifyLicense(stored);
+        if (cancelled) return;
+        if (res.ok) setLicense(res.info); else clearStoredKey();
+      }
+      setLicenseChecked(true);
+    })();
+    return () => { cancelled = true; };
   }, [refreshStatus]);
 
+  const agentLicensed = !!health && health.license !== "invalid";
+  const needsLicense = licenseChecked && !license && !agentLicensed;
   const agentDown = APP_MODE === "local" && !health;
+
+  function onActivated(key: string, info: LicenseInfo) {
+    storeKey(key);
+    setLicense(info);
+  }
+  function onDeactivate() {
+    if (!confirm("이 PC 에서 라이선스를 해제할까요? 다시 입력해야 사용할 수 있어요.")) return;
+    clearStoredKey();
+    setLicense(null);
+  }
 
   async function onGenerate() {
     setLoading(true);
@@ -147,7 +196,7 @@ export default function Home() {
     try {
       const res = await publish({
         job_id: gen.job_id,
-        channels,
+        channels: effectiveChannels,
         content: gen.content,
         dry_run: dryRun,
       });
@@ -220,6 +269,14 @@ export default function Home() {
           >
             {APP_MODE === "demo" ? "데모 모드" : "로컬 모드"}
           </span>
+          {license && (
+            <button
+              onClick={onDeactivate} title="클릭하면 라이선스를 해제합니다"
+              className="rounded-full bg-sky-100 px-3 py-1 font-semibold text-sky-800 hover:bg-sky-200"
+            >
+              {license.plan === "pro" ? "PRO" : "DEMO"} · ~{license.expires}
+            </button>
+          )}
           {health && (
             <span className="rounded-full bg-slate-200 px-3 py-1">
               AI {health.ai_configured ? "연결" : "Mock"} · FFmpeg{" "}
@@ -244,7 +301,7 @@ export default function Home() {
         status={naverStatus}
         profile={storeProfile}
         businessContext={businessContext}
-        onStatusRefresh={refreshStatus}
+        onStatusRefresh={async () => { await refreshStatus(); }}
         onProfileSaved={(prof) => {
           setStoreProfile(prof);
           if (prof.store_name && !sel.brandName) {
@@ -299,10 +356,12 @@ export default function Home() {
               {w}
             </div>
           ))}
+          <VideoStatusBanner video={video} />
           <PreviewEditor
             jobId={gen.job_id}
             content={gen.content}
-            videoSrc={videoSrc(gen.video_url)}
+            videoSrc={videoSrc(video.videoUrl)}
+            videoStatus={video.status}
             naverStatus={naverStatus}
             storeProfile={storeProfile}
             onChange={(content) => setGen({ ...gen, content })}
@@ -312,21 +371,29 @@ export default function Home() {
             <h2 className="mb-3 text-lg font-bold">3. 원클릭 발행</h2>
             <div className="mb-3 flex flex-wrap gap-3">
               {CHANNELS.map((c) => {
+                const locked = VIDEO_CHANNELS.includes(c.id) && !videoReady;
                 const naverConnected =
                   c.id === "naver_blog" && naverStatus?.state === "connected";
                 const missingKey =
                   health && !health.configured_channels[c.id] && !naverConnected;
                 return (
-                  <label key={c.id} className="flex items-center gap-2 text-sm">
+                  <label
+                    key={c.id}
+                    className={`flex items-center gap-2 text-sm ${locked ? "text-slate-400" : ""}`}
+                  >
                     <input
                       type="checkbox"
-                      checked={channels.includes(c.id)}
+                      checked={!locked && channels.includes(c.id)}
+                      disabled={locked}
                       onChange={() => toggle(c.id)}
                     />
                     {c.label}
-                    {missingKey && (
-                      <span className="text-xs text-red-500">(미연결)</span>
+                    {locked && (
+                      <span className="text-xs text-amber-600">
+                        ({videoReason[video.status]} — 영상이 끝나면 선택할 수 있어요)
+                      </span>
                     )}
+                    {missingKey && <span className="text-xs text-red-500">(미연결)</span>}
                   </label>
                 );
               })}
@@ -341,18 +408,16 @@ export default function Home() {
             </label>
             <button
               onClick={onPublish}
-              disabled={publishing || channels.length === 0}
+              disabled={publishing || effectiveChannels.length === 0}
               className={`w-full rounded-xl py-3 font-bold text-white disabled:opacity-50 ${
-                dryRun
-                  ? "bg-slate-700 hover:bg-slate-800"
-                  : "bg-rose-600 hover:bg-rose-700"
+                dryRun ? "bg-slate-700 hover:bg-slate-800" : "bg-rose-600 hover:bg-rose-700"
               }`}
             >
               {publishing
                 ? "처리 중…"
                 : dryRun
-                  ? "🧪 검증 실행"
-                  : "🚀 선택한 채널에 실행"}
+                  ? `🧪 검증 실행 (${effectiveChannels.length}개 채널)`
+                  : `🚀 선택한 ${effectiveChannels.length}개 채널에 실제 발행`}
             </button>
             {recoveryNotice && (
               <div className="mt-3 rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700">
@@ -438,6 +503,36 @@ export default function Home() {
           </section>
         </>
       )}
+      {needsLicense && <LicenseOnboardingModal onActivated={onActivated} />}
     </main>
+  );
+}
+
+/** 영상 진행 상태 안내 — 텍스트(쓰레드·블로그)는 영상과 무관하게 먼저 쓸 수 있다 */
+function VideoStatusBanner({ video }: { video: VideoState }) {
+  if (video.status === "none") return null;
+  const style = {
+    pending: "border-sky-200 bg-sky-50 text-sky-800",
+    ready: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    failed: "border-red-200 bg-red-50 text-red-700",
+  }[video.status];
+  return (
+    <div role="status" className={`rounded-xl border p-3 text-sm ${style}`}>
+      {video.status === "pending" && (
+        <>
+          <b>🎬 영상을 만드는 중이에요 (몇 분 걸려요).</b> 생성 중에는 크롬 창을 건드리지 마세요.
+          <div className="mt-1 text-xs">
+            쓰레드·블로그 글은 지금 바로 고치고 발행할 수 있어요. 인스타·유튜브는 영상이 끝나면 선택할 수 있어요.
+          </div>
+        </>
+      )}
+      {video.status === "ready" && <b>✅ 영상이 준비됐어요. 확인한 뒤 인스타·유튜브도 발행할 수 있어요.</b>}
+      {video.status === "failed" && (
+        <>
+          <b>❌ 영상 생성에 실패했어요.</b> 쓰레드·블로그는 그대로 발행할 수 있어요.
+        </>
+      )}
+      {video.message && <div className="mt-1 text-xs opacity-80">{video.message}</div>}
+    </div>
   );
 }

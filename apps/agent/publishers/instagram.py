@@ -12,6 +12,7 @@ import httpx
 
 from ..core.config import settings
 from ..core.schemas import PublishResult, ShortsContent
+from ._common import explain_error, video_precondition
 
 
 def build_caption(s: ShortsContent) -> str:
@@ -20,13 +21,13 @@ def build_caption(s: ShortsContent) -> str:
 
 
 async def publish(shorts: ShortsContent, video_path: Path | None, dry_run: bool = True) -> PublishResult:
-    if not video_path or not Path(video_path).exists():
-        return PublishResult(channel="instagram", status="failed", message="영상 파일이 없습니다 (먼저 영상 생성 필요)")
+    if (skip := video_precondition("instagram", video_path)) is not None:
+        return skip
     caption = build_caption(shorts)
     if dry_run:
         return PublishResult(channel="instagram", status="dry_run", message=f"캡션 {len(caption)}자, 영상 {Path(video_path).stat().st_size // 1024}KB 검증 통과")
     if not (settings.ig_user_id and settings.ig_access_token):
-        return PublishResult(channel="instagram", status="failed", message="IG_USER_ID/IG_ACCESS_TOKEN 미설정")
+        return PublishResult(channel="instagram", status="failed", message="인스타 키(IG_USER_ID / IG_ACCESS_TOKEN)가 설정되지 않았어요. 이승준에게 문의해 주세요.")
 
     base = f"https://graph.facebook.com/{settings.ig_graph_version}"
     token = settings.ig_access_token
@@ -64,4 +65,4 @@ async def publish(shorts: ShortsContent, video_path: Path | None, dry_run: bool 
             url = pl.json().get("permalink") if pl.status_code == 200 else None
         return PublishResult(channel="instagram", status="ok", url=url, message="릴스 게시 완료")
     except Exception as e:  # noqa: BLE001
-        return PublishResult(channel="instagram", status="failed", message=f"{type(e).__name__}: {e}")
+        return PublishResult(channel="instagram", status="failed", message=explain_error(e))

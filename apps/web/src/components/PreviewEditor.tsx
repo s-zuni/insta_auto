@@ -1,7 +1,7 @@
 "use client";
 
 import NaverBlogPanel from "@/components/NaverBlogPanel";
-import type { GeneratedContent, NaverStatusResponse, StoreProfile } from "@/lib/types";
+import type { GeneratedContent, NaverStatusResponse, StoreProfile, VideoStatus } from "@/lib/types";
 
 interface Props {
   jobId?: string;
@@ -9,6 +9,7 @@ interface Props {
   videoSrc: string | null;
   naverStatus?: NaverStatusResponse | null;
   storeProfile?: StoreProfile | null;
+  videoStatus?: VideoStatus;
   onChange: (c: GeneratedContent) => void;
 }
 
@@ -21,6 +22,7 @@ export default function PreviewEditor({
   jobId,
   content,
   videoSrc,
+  videoStatus = "none",
   naverStatus,
   storeProfile,
   onChange,
@@ -37,8 +39,11 @@ export default function PreviewEditor({
           {videoSrc ? (
             <video src={videoSrc} controls className="mx-auto mb-3 aspect-[9/16] max-h-[360px] rounded-lg bg-black" />
           ) : (
-            <div className="mb-3 flex aspect-[9/16] max-h-[200px] items-center justify-center rounded-lg bg-slate-100 text-xs text-slate-500">
-              영상 미리보기 없음 (데모 또는 렌더링 생략)
+            <div className="mb-3 flex min-h-[96px] items-center justify-center rounded-lg bg-slate-100 px-3 text-center text-xs text-slate-500">
+              {videoStatus === "pending" && "영상 생성 중… (글은 먼저 고쳐도 돼요)"}
+              {videoStatus === "failed" && "영상 생성 실패 — 글은 그대로 쓸 수 있어요"}
+              {videoStatus === "ready" && "영상 준비됨 (데모는 샘플 파일이 없어요)"}
+              {videoStatus === "none" && "영상 미리보기 없음 (데모 또는 렌더링 생략)"}
             </div>
           )}
           <label className="text-xs font-semibold text-slate-500">제목</label>

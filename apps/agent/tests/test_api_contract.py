@@ -110,9 +110,9 @@ def test_publish_dry_run_all_channels():
     by_ch = {x["channel"]: x for x in r.json()["results"]}
     assert by_ch["threads"]["status"] == "dry_run"
     assert by_ch["naver_blog"]["status"] == "dry_run"
-    # 영상 없이 렌더링을 건너뛰었으므로 영상 채널은 명확한 실패 사유를 돌려줘야 함
-    assert by_ch["instagram"]["status"] == "failed" and "영상" in by_ch["instagram"]["message"]
-    assert by_ch["youtube"]["status"] == "failed"
+    # 영상 없이 렌더링을 건너뛰었으므로 영상 채널은 실패가 아니라 "건너뜀" + 한국어 사유
+    assert by_ch["instagram"]["status"] == "skipped" and "영상" in by_ch["instagram"]["message"]
+    assert by_ch["youtube"]["status"] == "skipped"
 
 
 def test_license_enforced_blocks_without_key(monkeypatch):

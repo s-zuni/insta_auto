@@ -33,6 +33,7 @@ from ..core.schemas import (
     SelectorCheckItem,
 )
 from . import naver_formatter, naver_image, naver_store
+from ._common import explain_error
 
 SELECTOR_VERSION = "builtin-v2"
 
@@ -207,6 +208,9 @@ def _map_error(exc: Exception) -> tuple[str, str, str]:
             "reupload_image",
             f"첨부한 사진 파일을 찾을 수 없습니다. 사진을 다시 선택해 주세요. ({exc})",
         )
+
+    if isinstance(exc, httpx.HTTPError):
+        return "NETWORK_ERROR", "retry_later", explain_error(exc)
 
     msg = str(exc)
     low = msg.lower()
