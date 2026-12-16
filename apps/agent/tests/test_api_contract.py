@@ -1,5 +1,6 @@
 """API 입출력 스키마 및 Mock 파이프라인 테스트. (외부 네트워크·실계정·API 키 없이 통과해야 함)"""
 import base64
+import io
 import json
 from datetime import date
 
@@ -7,6 +8,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from apps.agent import main as main_module
 from apps.agent.core import license as lic
@@ -137,3 +139,147 @@ def test_license_roundtrip_and_hwid_binding():
     assert lic.verify_license_key(issue("H1", "2026-12-31"), pub, "H2", today).state == "invalid"
     assert lic.verify_license_key(issue("H1", "2026-01-01"), pub, "H1", today).state == "invalid"
     assert lic.verify_license_key("garbage.sig", pub, "H1", today).state == "invalid"
+
+
+@pytest.fixture
+def _isolated_naver_storage(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "naver_state_db", str(tmp_path / "naver.db"))
+    monkeypatch.setattr(settings, "agent_output_dir", str(tmp_path / "out"))
+    monkeypatch.setattr(settings, "naver_profile_dir", str(tmp_path / "profile"))
+    monkeypatch.setattr(settings, "naver_blog_id", "")
+    monkeypatch.setattr(settings, "business_context_path", str(tmp_path / "BUSINESS.md"))
+
+
+def test_naver_status_and_history_contract(_isolated_naver_storage):
+    r = client.get("/api/naver/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["state"] in ("connected", "expired", "not_connected")
+    assert "selector_version" in body
+    assert body["today_publish_count"] == 0
+
+    h = client.get("/api/naver/history")
+    assert h.status_code == 200
+    assert h.json()["today_count"] == 0
+    assert h.json()["daily_limit_warning"] is False
+    assert h.json()["items"] == []
+
+
+def test_store_profile_roundtrip(_isolated_naver_storage):
+    payload = {
+        "profile_id": "default",
+        "store_name": "모어던 커피",
+        "business_type": "카페",
+        "region": "성수동",
+        "address": "서울시 성동구 성수일로 1",
+        "hours": "10:00~21:00",
+        "parking": "매장 앞 2대",
+        "place_url": "https://naver.me/example",
+        "contact": "010-1234-5678",
+        "tone": "친근한 사장님체",
+        "core_keywords": ["성수동카페", "핸드드립"],
+        "signature_text": "방문 전 예약 주세요.",
+    }
+    put_res = client.put("/api/store-profile", json=payload)
+    assert put_res.status_code == 200
+    assert put_res.json()["store_name"] == "모어던 커피"
+
+    get_res = client.get("/api/store-profile")
+    assert get_res.status_code == 200
+    assert get_res.json() == payload
+
+
+def test_blog_lint_and_image_upload_roundtrip(_isolated_naver_storage):
+    lint_res = client.post(
+        "/api/blog/lint",
+        json={
+            "title": "성수동 카페 원두 보관법에 대해 정리",
+            "body_markdown": "## 요약\n최고의 맛!\n[IMAGE:1 | 매장 사진]",
+            "tags": ["성수동카페"],
+            "target_keyword": "성수동 카페",
+        },
+    )
+    assert lint_res.status_code == 200
+    lint_body = lint_res.json()
+    assert 0 <= lint_body["score"] <= 100
+    assert lint_body["unfilled_image_slots"] == 1
+    assert any(v["category"] == "번역투" for v in lint_body["violations"])
+    assert "<article>" in lint_body["html_preview"]
+
+    buf = io.BytesIO()
+    Image.new("RGB", (240, 180), (120, 180, 220)).save(buf, format="PNG")
+    up_res = client.post(
+        "/api/blog/images",
+        files={"file": ("cafe.png", buf.getvalue(), "image/png")},
+        data={"job_id": "job123"},
+    )
+    assert up_res.status_code == 200
+    item = up_res.json()
+    assert item["preview_url"].startswith("/api/blog/images/")
+
+    get_img = client.get(item["preview_url"])
+    assert get_img.status_code == 200
+    assert len(get_img.content) > 0
+
+    bad_img = client.get("/api/blog/images/..secret")
+    assert bad_img.status_code == 404
+
+
+def test_business_context_api_and_tailored_generation(_isolated_naver_storage):
+    from apps.agent.core.copy_rules import find_violations
+
+    init_res = client.get("/api/business-context")
+    assert init_res.status_code == 200
+    assert init_res.json()["exists"] is False
+
+    sample_md = "\n".join([
+        "# 사업 요약",
+        "## 1. 기본 사업 정보",
+        "- **브랜드명**: MBTIJU (엠비티아이주)",
+        "- **업종**: 운세·사주",
+        "- **한줄소개**: 사주명리학과 MBTI 성격 유형을 결합한 맞춤 운세 리포트 플랫폼",
+        "- **공식링크**: https://www.mbtiju.com",
+        "- **문의연락처**: https://pf.kakao.com/_xcdXJX/chat",
+        "- **핵심키워드**: MBTI사주, 사주MBTI, 3년심층사주리포트",
+        "- **추천주제**: 내 사주 일간과 MBTI 연애 패턴 | 향후 3년 대운 흐름 보는 법",
+        "## 5. 블로그 하단 고정 안내 (서명)",
+        "오늘의 운세와 3년 심층 사주 리포트는 공식 웹에서 바로 확인해 보세요.",
+    ])
+    put_res = client.put(
+        "/api/business-context",
+        json={"markdown": sample_md, "sync_store_profile": True},
+    )
+    assert put_res.status_code == 200
+    put_body = put_res.json()
+    assert put_body["exists"] is True
+    assert put_body["brand_name"] == "MBTIJU (엠비티아이주)"
+    assert put_body["business_type"] == "운세·사주"
+    assert len(put_body["recommended_topics"]) == 2
+
+    # 매장 프로필 자동 동기화 확인
+    prof = client.get("/api/store-profile").json()
+    assert prof["store_name"] == "MBTIJU (엠비티아이주)"
+    assert prof["place_url"] == "https://www.mbtiju.com"
+
+    # 맞춤 생성 반영 및 금지어 0건 검증
+    gen = client.post(
+        "/api/generate",
+        json={
+            "business_type": "운세·사주",
+            "topic": "내 사주 일간과 MBTI 연애 패턴",
+            "style": "info",
+            "render_video": False,
+        },
+    )
+    assert gen.status_code == 200
+    c = gen.json()["content"]
+    assert "MBTIJU" in c["blog"]["title"]
+    assert "https://www.mbtiju.com" in c["blog"]["body_markdown"]
+    all_texts = [
+        c["blog"]["title"],
+        c["blog"]["body_markdown"],
+        *c["threads"]["posts"],
+        *(s["narration"] for s in c["shorts"]["scenes"]),
+        c["shorts"]["caption"],
+    ]
+    assert [v for t in all_texts for v in find_violations(t)] == []

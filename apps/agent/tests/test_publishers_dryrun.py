@@ -1,4 +1,5 @@
 """업로더 Dry-run 점검 (A 담당). 네트워크·실계정·API 키 없이 통과해야 하며 dry_run=False 는 호출하지 않는다."""
+import ast
 import asyncio
 import inspect
 import re
@@ -106,7 +107,13 @@ def test_naver_markdown_to_plain():
 def test_naver_selectors_live_only_in_selectors_dict():
     """CLAUDE.md §5-5: 셀렉터 문자열은 SELECTORS 한 곳에만."""
     src = inspect.getsource(naver_blog)
-    outside = src.replace(inspect.getsource(naver_blog).split("SELECTORS = {")[1].split("}\n")[0], "")
+    # `SELECTORS = {…}` 와 `SELECTORS: dict[...] = {…}` 둘 다 AST 로 정확히 잘라낸다
+    node = next(
+        n for n in ast.parse(src).body
+        if isinstance(n, (ast.Assign, ast.AnnAssign))
+        and "SELECTORS" in {t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
+    )
+    outside = src.replace(ast.get_source_segment(src, node) or "", "")
     assert not re.search(r"""["'][^"']*(\.se-|iframe#|button\[class)""", outside)
 
 

@@ -8,27 +8,37 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from .core import llm
+from .core import business_context, llm
 from .core.config import settings
 from .core.license import check_license, require_license
 from .core.schemas import (
+    BlogImageItem,
+    BlogLintRequest,
+    BlogLintResponse,
+    BusinessContextResponse,
+    BusinessContextUpdateRequest,
     GeneratedContent,
     GenerateRequest,
     GenerateResponse,
     HealthResponse,
+    NaverHistoryResponse,
+    NaverLoginResponse,
+    NaverSelectorCheckResponse,
+    NaverStatusResponse,
     PublishRequest,
     PublishResponse,
     PublishResult,
+    StoreProfile,
     VideoStatus,
     VideoStatusResponse,
 )
 from .generators.matrix_prompt import generate_all
 from .media import shorts_composer
-from .publishers import instagram, naver_blog, threads, youtube
+from .publishers import instagram, naver_blog, naver_formatter, naver_image, naver_store, threads, youtube
 
 VERSION = "0.1.0"
 
@@ -53,7 +63,7 @@ def health() -> HealthResponse:
             "instagram": bool(settings.ig_user_id and settings.ig_access_token),
             "youtube": bool(settings.yt_refresh_token and settings.yt_client_id),
             "threads": bool(settings.threads_user_id and settings.threads_access_token),
-            "naver_blog": bool(settings.naver_blog_id),
+            "naver_blog": bool(naver_store.resolve_blog_id()),
         },
     )
 
@@ -116,7 +126,7 @@ async def publish(req: PublishRequest) -> PublishResponse:
         "instagram": lambda: instagram.publish(c.shorts, video_path, req.dry_run),
         "youtube": lambda: youtube.publish(c.shorts, video_path, req.dry_run),
         "threads": lambda: threads.publish(c.threads, req.dry_run),
-        "naver_blog": lambda: naver_blog.publish(c.blog, req.dry_run),
+        "naver_blog": lambda: naver_blog.publish(c.blog, req.dry_run, job_id=req.job_id),
     }
     # 채널은 독립 실행 — 하나가 실패해도 나머지는 계속
     results = await asyncio.gather(*(jobs[ch]() for ch in req.channels), return_exceptions=True)
@@ -125,6 +135,80 @@ async def publish(req: PublishRequest) -> PublishResponse:
         out.append(r if isinstance(r, PublishResult)
                    else PublishResult(channel=ch, status="failed", message=f"{type(r).__name__}: {r}"))
     return PublishResponse(job_id=req.job_id, results=out)
+
+
+# ---------- 네이버 블로그 전용 보조 엔드포인트 ----------
+@app.get("/api/naver/status", response_model=NaverStatusResponse)
+def naver_status() -> NaverStatusResponse:
+    return naver_blog.get_status()
+
+
+@app.post("/api/naver/login", response_model=NaverLoginResponse)
+async def naver_login() -> NaverLoginResponse:
+    return await naver_blog.login_interactive()
+
+
+@app.post("/api/naver/check-selectors", response_model=NaverSelectorCheckResponse, dependencies=[Depends(require_license)])
+async def naver_check_selectors() -> NaverSelectorCheckResponse:
+    return await naver_blog.check_selectors()
+
+
+@app.get("/api/naver/history", response_model=NaverHistoryResponse, dependencies=[Depends(require_license)])
+def naver_history() -> NaverHistoryResponse:
+    today_cnt = naver_store.count_today_publishes()
+    return NaverHistoryResponse(
+        today_count=today_cnt,
+        daily_limit_warning=today_cnt >= 2,
+        items=naver_store.get_publish_history(),
+    )
+
+
+@app.post("/api/blog/lint", response_model=BlogLintResponse)
+def blog_lint(req: BlogLintRequest) -> BlogLintResponse:
+    return naver_formatter.lint_blog(req)
+
+
+@app.post("/api/blog/images", response_model=BlogImageItem, dependencies=[Depends(require_license)])
+async def upload_blog_image(
+    file: UploadFile = File(...),
+    job_id: str = Form("manual"),
+) -> BlogImageItem:
+    data = await file.read()
+    try:
+        return naver_image.save_uploaded_image(file.filename or "photo.jpg", data, job_id=job_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/blog/images/{image_id}")
+def get_blog_image(image_id: str) -> FileResponse:
+    path = naver_image.find_image_path_by_id(image_id)
+    if path is None:
+        raise HTTPException(404, "이미지를 찾을 수 없습니다")
+    return FileResponse(path)
+
+
+@app.get("/api/store-profile", response_model=StoreProfile)
+def get_store_profile() -> StoreProfile:
+    return naver_store.get_store_profile()
+
+
+@app.put("/api/store-profile", response_model=StoreProfile)
+def put_store_profile(profile: StoreProfile) -> StoreProfile:
+    return naver_store.save_store_profile(profile)
+
+
+@app.get("/api/business-context", response_model=BusinessContextResponse)
+def get_business_context() -> BusinessContextResponse:
+    return business_context.get_business_context()
+
+
+@app.put("/api/business-context", response_model=BusinessContextResponse)
+def put_business_context(req: BusinessContextUpdateRequest) -> BusinessContextResponse:
+    return business_context.save_business_context(
+        req.markdown,
+        sync_store_profile=req.sync_store_profile,
+    )
 
 
 if __name__ == "__main__":

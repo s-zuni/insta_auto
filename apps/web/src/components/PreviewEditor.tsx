@@ -1,10 +1,14 @@
 "use client";
 
-import type { GeneratedContent, VideoStatus } from "@/lib/types";
+import NaverBlogPanel from "@/components/NaverBlogPanel";
+import type { GeneratedContent, NaverStatusResponse, StoreProfile, VideoStatus } from "@/lib/types";
 
 interface Props {
+  jobId?: string;
   content: GeneratedContent;
   videoSrc: string | null;
+  naverStatus?: NaverStatusResponse | null;
+  storeProfile?: StoreProfile | null;
   videoStatus?: VideoStatus;
   onChange: (c: GeneratedContent) => void;
 }
@@ -14,7 +18,15 @@ const area =
   "w-full rounded-lg border border-slate-200 p-2 text-sm leading-relaxed focus:border-brand focus:outline-none";
 
 /** 숏폼 / 쓰레드 / 네이버 블로그 3분할 검수·수정 에디터 */
-export default function PreviewEditor({ content, videoSrc, videoStatus = "none", onChange }: Props) {
+export default function PreviewEditor({
+  jobId,
+  content,
+  videoSrc,
+  videoStatus = "none",
+  naverStatus,
+  storeProfile,
+  onChange,
+}: Props) {
   const { shorts, threads, blog } = content;
 
   return (
@@ -84,29 +96,13 @@ export default function PreviewEditor({ content, videoSrc, videoStatus = "none",
         </div>
 
         {/* 블로그 */}
-        <div className={box}>
-          <h3 className="mb-2 font-bold">📝 네이버 블로그</h3>
-          <input
-            className={`${area} mb-2 font-semibold`}
-            value={blog.title}
-            onChange={(e) => onChange({ ...content, blog: { ...blog, title: e.target.value } })}
-          />
-          <textarea
-            rows={16}
-            className={area}
-            value={blog.body_markdown}
-            onChange={(e) => onChange({ ...content, blog: { ...blog, body_markdown: e.target.value } })}
-          />
-          <div className="text-right text-xs text-slate-400">{blog.body_markdown.length}자</div>
-          <input
-            className={`${area} mt-1`}
-            value={blog.tags.join(", ")}
-            onChange={(e) =>
-              onChange({ ...content, blog: { ...blog, tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) } })
-            }
-            placeholder="태그 (쉼표 구분)"
-          />
-        </div>
+        <NaverBlogPanel
+          jobId={jobId}
+          blog={blog}
+          naverStatus={naverStatus}
+          storeProfile={storeProfile}
+          onChange={(nextBlog) => onChange({ ...content, blog: nextBlog })}
+        />
       </div>
     </section>
   );

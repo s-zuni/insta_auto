@@ -13,6 +13,9 @@ StyleId = Literal["info", "story", "review", "promo", "empathy"]
 Channel = Literal["instagram", "youtube", "threads", "naver_blog"]
 PublishStatus = Literal["ok", "failed", "dry_run", "skipped"]
 VideoStatus = Literal["none", "pending", "ready", "failed"]
+NaverPublishMode = Literal["draft", "private", "public", "scheduled"]
+NaverConnectionState = Literal["connected", "expired", "not_connected"]
+SeoCheckStatus = Literal["pass", "warn", "fail"]
 
 
 # ---------- 입력 ----------
@@ -48,11 +51,33 @@ class ThreadsContent(BaseModel):
     posts: list[str] = Field(..., min_length=1, description="체인(첫 글 + 이어쓰기), 각 500자 이내")
 
 
+class BlogImageItem(BaseModel):
+    id: str
+    local_path: str
+    preview_url: str = ""
+    filename: str = ""
+    caption: str = ""
+    slot_index: int | None = None
+    is_thumbnail: bool = False
+    anti_duplicate: bool = True
+
+
+class NaverPublishOptions(BaseModel):
+    mode: NaverPublishMode = "draft"
+    category_name: str = ""
+    scheduled_at: str | None = None
+    allow_comment: bool = True
+    allow_search: bool = True
+    append_store_signature: bool = True
+
+
 class BlogContent(BaseModel):
     title: str
     body_markdown: str
     tags: list[str] = Field(default_factory=list)
     meta_description: str = ""
+    images: list[BlogImageItem] = Field(default_factory=list)
+    naver_options: NaverPublishOptions = Field(default_factory=NaverPublishOptions)
 
 
 class GeneratedContent(BaseModel):
@@ -89,6 +114,8 @@ class PublishResult(BaseModel):
     status: PublishStatus
     url: str | None = None
     message: str = ""
+    error_code: str | None = None
+    action_hint: str | None = None
 
 
 class PublishResponse(BaseModel):
@@ -106,3 +133,125 @@ class HealthResponse(BaseModel):
     license: Literal["valid", "invalid", "not_required"]
     license_message: str = ""
     configured_channels: dict[str, bool] = Field(default_factory=dict)
+
+
+# ---------- 네이버 블로그 · 매장 프로필 · SEO 진단 ----------
+class StoreProfile(BaseModel):
+    profile_id: str = "default"
+    store_name: str = ""
+    business_type: str = ""
+    region: str = ""
+    address: str = ""
+    hours: str = ""
+    parking: str = ""
+    place_url: str = ""
+    contact: str = ""
+    tone: str = "친근한 사장님체"
+    core_keywords: list[str] = Field(default_factory=list)
+    signature_text: str = ""
+
+
+class NaverStatusResponse(BaseModel):
+    state: NaverConnectionState
+    blog_id: str = ""
+    chrome_available: bool = False
+    profile_exists: bool = False
+    categories: list[str] = Field(default_factory=list)
+    selector_version: str = "builtin-v2"
+    today_publish_count: int = 0
+    last_checked_at: str | None = None
+    message: str = ""
+
+
+class NaverLoginResponse(BaseModel):
+    ok: bool
+    blog_id: str = ""
+    categories: list[str] = Field(default_factory=list)
+    message: str = ""
+
+
+class SelectorCheckItem(BaseModel):
+    key: str
+    matched_selector: str | None = None
+    count: int = 0
+    ok: bool = False
+    required: bool = True
+
+
+class NaverSelectorCheckResponse(BaseModel):
+    ok: bool
+    selector_version: str
+    items: list[SelectorCheckItem] = Field(default_factory=list)
+    message: str = ""
+
+
+class BlogLintRequest(BaseModel):
+    title: str
+    body_markdown: str
+    tags: list[str] = Field(default_factory=list)
+    images: list[BlogImageItem] = Field(default_factory=list)
+    target_keyword: str = ""
+
+
+class CopyViolationItem(BaseModel):
+    category: str
+    matched: str
+    hint: str
+    line: int
+
+
+class SeoCheckItem(BaseModel):
+    id: str
+    label: str
+    status: SeoCheckStatus
+    detail: str
+
+
+class BlogLintResponse(BaseModel):
+    score: int
+    char_count_no_space: int
+    heading_count: int
+    image_count: int
+    unfilled_image_slots: int
+    violations: list[CopyViolationItem] = Field(default_factory=list)
+    seo_checks: list[SeoCheckItem] = Field(default_factory=list)
+    html_preview: str = ""
+
+
+class NaverPublishHistoryItem(BaseModel):
+    id: int
+    profile_id: str
+    job_id: str
+    title: str
+    mode: NaverPublishMode
+    status: PublishStatus
+    url: str | None = None
+    message: str = ""
+    created_at: str = ""
+
+
+class NaverHistoryResponse(BaseModel):
+    today_count: int = 0
+    daily_limit_warning: bool = False
+    items: list[NaverPublishHistoryItem] = Field(default_factory=list)
+
+
+# ---------- 사업 요약 .md 맞춤 자동화 ----------
+class BusinessContextResponse(BaseModel):
+    exists: bool
+    path: str
+    brand_name: str = ""
+    business_type: str = ""
+    one_liner: str = ""
+    region: str = ""
+    place_url: str = ""
+    contact: str = ""
+    tone: str = "친근한 사장님체"
+    core_keywords: list[str] = Field(default_factory=list)
+    recommended_topics: list[str] = Field(default_factory=list)
+    markdown: str = ""
+
+
+class BusinessContextUpdateRequest(BaseModel):
+    markdown: str
+    sync_store_profile: bool = True
