@@ -82,6 +82,11 @@ export default function NaverBlogPanel({
   const [dragActive, setDragActive] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
+  const blogRef = useRef(blog);
+  blogRef.current = blog;
+  // 쉼표를 입력하는 도중에 지워지지 않게 입력값을 따로 들고 있는다
+  const [tagDraft, setTagDraft] = useState<string | null>(null);
+
   const images = useMemo(() => blog.images ?? [], [blog.images]);
   const options: NaverPublishOptions = useMemo(
     () => ({ ...DEFAULT_NAVER_OPTIONS, ...(blog.naver_options ?? {}) }),
@@ -144,7 +149,8 @@ export default function NaverBlogPanel({
           anti_duplicate: true,
         });
       }
-      updateImages([...images, ...added]);
+      const latest = blogRef.current;
+      onChange({ ...latest, images: [...(latest.images ?? []), ...added] });
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : "사진 업로드 실패");
     } finally {
@@ -454,8 +460,10 @@ export default function NaverBlogPanel({
         </div>
         <input
           className={area}
-          value={blog.tags.join(", ")}
-          onChange={(e) =>
+          value={tagDraft ?? blog.tags.join(", ")}
+          onBlur={() => setTagDraft(null)}
+          onChange={(e) => {
+            setTagDraft(e.target.value);
             onChange({
               ...blog,
               tags: e.target.value
@@ -463,8 +471,8 @@ export default function NaverBlogPanel({
                 .map((t) => t.trim().replace(/^#/, ""))
                 .filter(Boolean)
                 .slice(0, 10),
-            })
-          }
+            });
+          }}
           placeholder="예: 성수동카페, 원두보관법, 핸드드립"
         />
       </div>
