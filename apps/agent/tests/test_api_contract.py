@@ -73,27 +73,36 @@ def test_video_status_ready(monkeypatch, tmp_path):
     mp4 = tmp_path / "shorts.mp4"
     mp4.write_bytes(b"x")
 
-    async def fake_render(shorts, job_dir):
-        return mp4, 30.0
+    async def fake_run(shorts, job_dir):
+        return main_module.video_job.VideoResult("ready", "", mp4)
 
-    monkeypatch.setattr(main_module.shorts_composer, "render", fake_render)
+    monkeypatch.setattr(main_module.video_job, "run", fake_run)
     body = client.post("/api/generate", json={**REQ, "render_video": True}).json()
-    assert body["video_status"] == "ready" and body["video_url"]
+    # 텍스트를 먼저 돌려주고 영상은 뒤에서 만든다
+    assert body["video_status"] == "pending" and body["video_url"] is None
     st = client.get(f"/api/video/{body['job_id']}/status").json()
-    assert st == {"status": "ready", "message": "", "video_url": body["video_url"]}
+    assert st == {"status": "ready", "message": "", "video_url": f"/api/video/{body['job_id']}"}
 
 
 def test_video_status_failed_keeps_text(monkeypatch):
-    async def boom(shorts, job_dir):
-        raise RuntimeError("Flow 로그인이 필요해요")
+    async def fake_run(shorts, job_dir):
+        return main_module.video_job.VideoResult("failed", "Flow 로그인이 필요해요")
 
-    monkeypatch.setattr(main_module.shorts_composer, "render", boom)
+    monkeypatch.setattr(main_module.video_job, "run", fake_run)
     r = client.post("/api/generate", json={**REQ, "render_video": True})
     assert r.status_code == 200  # 영상 실패해도 텍스트는 200
     body = r.json()
-    assert body["video_status"] == "failed" and body["content"]["threads"]["posts"]
+    assert body["content"]["threads"]["posts"]
     st = client.get(f"/api/video/{body['job_id']}/status").json()
     assert st["status"] == "failed" and "Flow 로그인" in st["message"] and st["video_url"] is None
+
+
+def test_video_channels_wait_while_rendering(monkeypatch):
+    content = client.post("/api/generate", json=REQ).json()["content"]
+    monkeypatch.setitem(main_module._video_status, "busy", ("pending", ""))
+    r = client.post("/api/publish", json={"job_id": "busy", "channels": ["instagram"], "content": content})
+    result = r.json()["results"][0]
+    assert result["status"] == "skipped" and "만들고" in result["message"]
 
 
 def test_generate_rejects_bad_style():
