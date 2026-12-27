@@ -386,25 +386,20 @@ export async function saveStoreProfile(profile: StoreProfile): Promise<StoreProf
   return http<StoreProfile>("/api/store-profile", { method: "PUT", body: JSON.stringify(profile) });
 }
 
+// 공개 데모에는 특정 가게 정보를 미리 채우지 않는다
 const DEFAULT_DEMO_BUSINESS_CONTEXT: BusinessContextResponse = {
-  exists: true,
+  exists: false,
   path: "BUSINESS.md",
-  brand_name: "MBTIJU (엠비티아이주)",
-  business_type: "운세·사주",
-  one_liner:
-    "정통 사주명리학(만세력 8자·일간·십성·대운)과 16가지 MBTI 성격 유형을 결합한 AI 초개인화 운세·심층 리포트 플랫폼",
-  region: "온라인 웹 서비스",
-  place_url: "https://www.mbtiju.com",
-  contact: "카카오톡 채널 1:1 상담 (https://pf.kakao.com/_xcdXJX/chat)",
+  brand_name: "",
+  business_type: "",
+  one_liner: "",
+  region: "",
+  place_url: "",
+  contact: "",
   tone: "친근한 사장님체",
-  core_keywords: ["MBTI사주", "사주MBTI", "엠비티아이주", "3년심층사주리포트", "카톡사주상담"],
-  recommended_topics: [
-    "내 사주 일간과 MBTI가 충돌할 때 나타나는 연애 패턴",
-    "이직·퇴사 결정 전 확인해야 할 향후 3년 대운·세운 흐름",
-    "도화살·역마살·화개살을 MBTI 성격 언어로 쉽게 풀이하는 법",
-  ],
-  markdown:
-    "# 사업 요약\n- **브랜드명**: MBTIJU (엠비티아이주)\n- **업종**: 운세·사주\n- **공식링크**: https://www.mbtiju.com\n",
+  core_keywords: [],
+  recommended_topics: [],
+  markdown: "",
 };
 
 export async function getBusinessContext(): Promise<BusinessContextResponse> {

@@ -312,8 +312,8 @@ def validate(c: BlogContent, *, dry_run: bool = False) -> list[str]:
             errs.append("예약 발행 날짜·시간 형식이 올바르지 않습니다")
         else:
             now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
-            if dt <= now:
-                errs.append("예약 발행 시간은 현재 시각 이후여야 합니다")
+            if dt.replace(minute=dt.minute // 10 * 10, second=0, microsecond=0) <= now:
+                errs.append("예약 발행 시간은 현재 시각 이후여야 합니다 (10분 단위로 내림)")
 
     if opts.mode != "draft" and not (opts.allow_comment and opts.allow_search):
         errs.append("댓글·검색 허용 끄기는 아직 자동 적용이 안 돼요. 임시저장 후 네이버에서 직접 바꿔 주세요")
@@ -854,14 +854,14 @@ async def publish(content: BlogContent, dry_run: bool = True, job_id: str = "") 
             ),
         )
 
-    if _browser_lock.locked():
-        code, hint, msg = _map_error(NaverPublishError("PROFILE_LOCKED", "retry_later", "브라우저 작업 중"))
-        return PublishResult(channel="naver_blog", status="failed", message=msg, error_code=code, action_hint=hint)
-
     blog_id = naver_store.resolve_blog_id()
     selectors, _ = await get_effective_selectors()
     temp_dir = settings.output_dir / f"_naver_tmp_{uuid.uuid4().hex[:8]}"
     pw = ctx = None
+
+    if _browser_lock.locked():
+        code, hint, msg = _map_error(NaverPublishError("PROFILE_LOCKED", "retry_later", "브라우저 작업 중"))
+        return PublishResult(channel="naver_blog", status="failed", message=msg, error_code=code, action_hint=hint)
 
     async with _browser_lock:
         try:
