@@ -13,7 +13,7 @@ from ..core.config import settings
 from ..core.schemas import ShortsContent, VideoStatus
 from . import video_assemble
 from .flow_prompt import build_clip_request, check_dialogues, pick_scenes
-from .video_provider import VideoProvider, VideoProviderError, get_provider
+from .video_provider import FakeProvider, VideoProvider, VideoProviderError, get_provider
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ class VideoResult:
     status: VideoStatus
     message: str = ""
     path: Path | None = None
+    duration: float | None = None
 
 
 async def _generate(shorts: ShortsContent, job_dir: Path, provider: VideoProvider) -> VideoResult:
@@ -35,6 +36,8 @@ async def _generate(shorts: ShortsContent, job_dir: Path, provider: VideoProvide
     if bad := check_dialogues(scenes):
         return VideoResult("failed", f"대사에 쓰면 안 되는 표현이 있어 영상을 만들지 않았어요. {bad}")
 
+    if not video_assemble.ffmpeg_available():  # 크레딧을 쓰기 전에 확인
+        return VideoResult("failed", "FFmpeg 를 찾을 수 없어요. 설치한 뒤 PATH 에 추가해 주세요.")
     ok, reason = await provider.check()
     if not ok:
         return VideoResult("failed", reason)
@@ -48,8 +51,9 @@ async def _generate(shorts: ShortsContent, job_dir: Path, provider: VideoProvide
                 clips.append(await provider.generate_clip(request, job_dir / f"clip{i}.mp4"))
                 break
             except VideoProviderError as e:
-                if attempt == 2:
+                if attempt == 2 or e.spent:
                     errors.append(f"장면 {i + 1}: {e}")
+                    break
             except Exception as e:  # noqa: BLE001
                 log.warning("영상 장면 %d 생성 오류: %s", i + 1, type(e).__name__)
                 if attempt == 2:
@@ -59,9 +63,11 @@ async def _generate(shorts: ShortsContent, job_dir: Path, provider: VideoProvide
         return VideoResult("failed", "영상 생성에 실패했어요. " + "; ".join(errors))
 
     out = job_dir / "shorts.mp4"
-    await video_assemble.assemble(clips, out)
+    duration = await video_assemble.assemble(clips, out)
+    if isinstance(provider, FakeProvider):
+        out.with_suffix(".fake").touch()  # 시험용 영상 표시 (실제 업로드 제외용)
     message = f"일부 장면을 빼고 만들었어요. {'; '.join(errors)}" if errors else ""
-    return VideoResult("ready", message, out)
+    return VideoResult("ready", message, out, duration)
 
 
 async def run(shorts: ShortsContent, job_dir: Path, provider: VideoProvider | None = None) -> VideoResult:

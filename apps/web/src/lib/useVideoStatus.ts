@@ -11,7 +11,7 @@ export interface VideoState {
 }
 
 const POLL_MS = 3000;
-const MAX_POLLS = 400; // 약 20분. 넘으면 포기하고 failed 로 안내
+const MAX_ERRORS = 100; // 상태 조회가 연속 5분쯤 실패하면 포기
 
 /**
  * 영상이 늦게 오는 흐름: 텍스트는 먼저 보여주고, `pending` 이면 `/status` 를 폴링해 ready|failed 로 바꾼다.
@@ -38,24 +38,28 @@ export function useVideoStatus(gen: GenerateResponse | null): VideoState {
     if (first.status !== "pending") return;
 
     let cancelled = false;
-    let count = 0;
+    let errors = 0;
     const tick = async () => {
-      count += 1;
       try {
         const r = await getVideoStatus(gen.job_id);
         if (cancelled) return;
+        errors = 0; // 서버가 pending 이라고 하는 동안은 계속 기다린다
         setState({ status: r.status, message: r.message, videoUrl: r.video_url });
         if (r.status !== "pending") return;
       } catch (e) {
         if (cancelled) return;
-        // 일시적 네트워크 오류는 몇 번 더 시도, 계속되면 실패 안내
-        if (count >= 5 && count % 5 === 0) {
+        if ((e as { status?: number }).status === 404) {
+          setState({ status: "failed", message: "영상 작업이 사라졌어요. 에이전트가 다시 켜졌다면 새로 만들어 주세요.", videoUrl: null });
+          return;
+        }
+        errors += 1;
+        if (errors >= MAX_ERRORS) {
+          setState({ status: "failed", message: "영상 상태를 확인하지 못했어요. 에이전트가 켜져 있는지 확인해 주세요.", videoUrl: null });
+          return;
+        }
+        if (errors >= 5) {
           setState({ status: "pending", message: "상태를 확인하지 못하고 있어요. 에이전트가 켜져 있는지 확인해 주세요.", videoUrl: null });
         }
-      }
-      if (count >= MAX_POLLS) {
-        setState({ status: "failed", message: "영상이 너무 오래 걸려 확인을 멈췄어요. 다시 만들어 주세요.", videoUrl: null });
-        return;
       }
       timer.current = setTimeout(tick, POLL_MS);
     };

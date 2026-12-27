@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from pathlib import Path
 
@@ -64,6 +65,8 @@ async def block_foreign_origin(request: Request, call_next):
 
 # job_id → 최근 영상 경로 (프로세스 메모리; 로컬 단일 사용자 전제)
 _videos: dict[str, Path] = {}
+# job_id → 영상 길이(초)
+_durations: dict[str, float] = {}
 # job_id → (영상 상태, 한국어 메시지)
 _video_status: dict[str, tuple[VideoStatus, str]] = {}
 
@@ -107,6 +110,8 @@ async def _run_video_job(job_id: str, shorts: ShortsContent) -> None:
     result = await video_job.run(shorts, settings.output_dir / job_id)
     if result.path is not None:
         _videos[job_id] = result.path
+    if result.duration:
+        _durations[job_id] = result.duration
     _video_status[job_id] = (result.status, result.message)
 
 
@@ -132,6 +137,15 @@ def video(job_id: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4")
 
 
+def video_block_reason(rendering: bool, fake_video: bool, dry_run: bool) -> str:
+    """영상 채널을 건너뛸 한국어 사유. 빈 문자열이면 진행."""
+    if rendering:
+        return "영상을 아직 만들고 있어요"
+    if fake_video and not dry_run:
+        return "시험용(fake) 영상은 실제로 올리지 않아요"
+    return ""
+
+
 @app.post("/api/publish", response_model=PublishResponse, dependencies=[Depends(require_license)])
 async def publish(req: PublishRequest) -> PublishResponse:
     c: GeneratedContent = req.content
@@ -140,11 +154,16 @@ async def publish(req: PublishRequest) -> PublishResponse:
         img.local_path = str(naver_image.find_image_path_by_id(img.id) or "")
     # 영상 경로는 클라이언트 값 대신 서버가 만든 파일만 쓴다
     video_path = _videos.get(req.job_id)
+    if video_path is None and re.fullmatch(r"[0-9a-f]{12}", req.job_id):  # 에이전트 재시작 후
+        saved = settings.output_dir / req.job_id / "shorts.mp4"
+        video_path = saved if saved.exists() else None
+    c.shorts.duration_sec = _durations.get(req.job_id)
+    fake_video = video_path is not None and video_path.with_suffix(".fake").exists()
     rendering = _video_status.get(req.job_id, ("none", ""))[0] == "pending"
 
     async def video_channel(channel, publisher) -> PublishResult:
-        if rendering:
-            return PublishResult(channel=channel, status="skipped", message="영상을 아직 만들고 있어요")
+        if reason := video_block_reason(rendering, fake_video, req.dry_run):
+            return PublishResult(channel=channel, status="skipped", message=reason)
         return await publisher.publish(c.shorts, video_path, req.dry_run)
 
     jobs = {

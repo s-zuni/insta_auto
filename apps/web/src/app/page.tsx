@@ -113,7 +113,11 @@ export default function Home() {
     pending: "영상 생성 중", failed: "영상 생성 실패", none: "영상 없음", ready: "",
   };
   // 영상이 준비되지 않았다면 인스타·유튜브는 발행 대상에서 뺀다
-  const effectiveChannels = channels.filter((c) => videoReady || !VIDEO_CHANNELS.includes(c));
+  // 이미 실제 발행한 채널은 다시 보내지 않는다 (영상 완료 후 재발행 때 글 중복 방지)
+  const [published, setPublished] = useState<Channel[]>([]);
+  const effectiveChannels = channels.filter(
+    (c) => !published.includes(c) && (videoReady || !VIDEO_CHANNELS.includes(c))
+  );
 
   const [license, setLicense] = useState<LicenseInfo | null>(null);
   const [licenseChecked, setLicenseChecked] = useState(false);
@@ -154,6 +158,7 @@ export default function Home() {
     setLoading(true);
     setError(null);
     setResults([]);
+    setPublished([]);
     setRecoveryNotice(null);
     try {
       const industry = INDUSTRIES.find((i) => i.id === sel.industryId)!;
@@ -201,6 +206,10 @@ export default function Home() {
         dry_run: dryRun,
       });
       setResults(res.results);
+      if (!dryRun) {
+        const done = res.results.filter((r) => r.status === "ok").map((r) => r.channel);
+        setPublished((prev) => [...prev, ...done]);
+      }
       await refreshStatus();
     } catch (e) {
       setError(e instanceof Error ? e.message : "발행 중 오류");

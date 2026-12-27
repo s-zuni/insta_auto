@@ -231,7 +231,7 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    throw new Error(detail.detail ?? `Agent 오류 (${res.status})`);
+    throw Object.assign(new Error(detail.detail ?? `Agent 오류 (${res.status})`), { status: res.status });
   }
   return res.json() as Promise<T>;
 }

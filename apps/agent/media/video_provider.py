@@ -22,7 +22,14 @@ class ClipRequest:
 
 
 class VideoProviderError(RuntimeError):
-    """사용자에게 그대로 보여줄 수 있는 한국어 사유를 담는다."""
+    """사용자에게 그대로 보여줄 수 있는 한국어 사유를 담는다.
+
+    spent=True 는 이미 생성을 시작해 크레딧이 나갔을 수 있다는 뜻 → 다시 생성하지 않는다.
+    """
+
+    def __init__(self, message: str, *, spent: bool = False) -> None:
+        super().__init__(message)
+        self.spent = spent
 
 
 class VideoProvider(Protocol):

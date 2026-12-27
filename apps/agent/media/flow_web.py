@@ -98,25 +98,38 @@ class FlowWebProvider:
 
     async def generate_clip(self, req: ClipRequest, out: Path) -> Path:
         page = await self._enter_editor()
-        step = "프롬프트 입력"
+        step, spent = "프롬프트 입력", False
         try:
             videos = page.locator(FLOW_SELECTORS["result_video"])
-            before = await videos.count()
+            seen = [await videos.nth(i).get_attribute("src") for i in range(await videos.count())]
             await page.locator(FLOW_SELECTORS["prompt_input"]).first.fill(req.prompt)
             step = "생성 시작"
             await page.locator(FLOW_SELECTORS["generate"]).first.click()
+            spent = True
             step = "생성 완료 대기 (크레딧이 남아 있는지도 확인해 주세요)"
-            # 새 결과가 하나 늘어날 때까지 기다린다
-            await videos.nth(before).wait_for(state="attached", timeout=settings.flow_clip_timeout_sec * 1000)
+            # 순서에 기대지 않고, 전에 없던 src 를 새 결과로 본다
+            handle = await page.wait_for_function(
+                """([sel, seen]) => [...document.querySelectorAll(sel)]
+                    .map((v) => v.getAttribute('src')).find((s) => s && !seen.includes(s))""",
+                arg=[FLOW_SELECTORS["result_video"], seen],
+                timeout=settings.flow_clip_timeout_sec * 1000,
+            )
+            src = await handle.json_value()
             step = "다운로드"
-            await videos.nth(before).hover()
-            async with page.expect_download(timeout=60_000) as info:
-                await page.locator(FLOW_SELECTORS["download"]).first.click()
             out.parent.mkdir(parents=True, exist_ok=True)
-            await (await info.value).save_as(str(out))
+            for attempt in (1, 2):  # 다운로드만 다시 시도 (재생성하면 크레딧이 또 나간다)
+                try:
+                    await page.locator(f'video[src="{src}"]').first.hover()
+                    async with page.expect_download(timeout=60_000) as info:
+                        await page.locator(FLOW_SELECTORS["download"]).first.click()
+                    await (await info.value).save_as(str(out))
+                    break
+                except Exception:
+                    if attempt == 2:
+                        raise
         except Exception as e:  # noqa: BLE001
             await self._screenshot(out.stem)
-            raise VideoProviderError(f"Flow {step} 단계에서 멈췄어요 ({type(e).__name__}).") from e
+            raise VideoProviderError(f"Flow {step} 단계에서 멈췄어요 ({type(e).__name__}).", spent=spent) from e
         return out
 
     async def close(self) -> None:

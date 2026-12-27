@@ -298,3 +298,10 @@ def test_foreign_origin_and_host_are_rejected():
     r = client.post("/api/generate", json=REQ, headers={"Origin": "https://evil.example"})
     assert r.status_code == 403
     assert client.get("/health", headers={"Host": "evil.example"}).status_code == 400
+
+
+def test_fake_or_unfinished_video_is_blocked():
+    reason = main_module.video_block_reason
+    assert "만들고" in reason(True, False, True)
+    assert "시험용" in reason(False, True, False)
+    assert reason(False, True, True) == "" and reason(False, False, True) == ""

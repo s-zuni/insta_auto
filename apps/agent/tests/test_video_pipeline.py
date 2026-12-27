@@ -33,6 +33,7 @@ class _Stub:
 @pytest.fixture
 def _no_ffmpeg_assemble(monkeypatch):
     used: list = []
+    monkeypatch.setattr(video_assemble, "ffmpeg_available", lambda: True)
 
     async def fake_assemble(clips, out):
         used.extend(c.stem for c in clips)
@@ -68,7 +69,7 @@ async def test_banned_dialogue_blocks_generation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unavailable_provider_reports_reason(tmp_path):
+async def test_unavailable_provider_reports_reason(tmp_path, _no_ffmpeg_assemble):
     result = await video_job.run(_shorts("안녕하세요"), tmp_path, _Stub(ok=False))
     assert result.status == "failed" and "로그인" in result.message
 
@@ -83,7 +84,7 @@ async def test_failed_scene_is_retried_once_then_skipped(tmp_path, _no_ffmpeg_as
 
 
 @pytest.mark.asyncio
-async def test_all_scenes_failing_is_not_an_exception(tmp_path):
+async def test_all_scenes_failing_is_not_an_exception(tmp_path, _no_ffmpeg_assemble):
     result = await video_job.run(_shorts("하나"), tmp_path, _Stub(fail={"clip0"}))
     assert result.status == "failed" and result.path is None
 
@@ -97,3 +98,15 @@ async def test_fake_clips_become_vertical_mp4(tmp_path):
     assert probe(result.path, "-select_streams", "v:0", "-show_entries", "stream=width,height") == "1080,1920"
     assert probe(result.path, "-select_streams", "a:0", "-show_entries", "stream=codec_name") == "aac"
     assert 2.5 < float(probe(result.path, "-show_entries", "format=duration")) < 3.6
+
+
+@pytest.mark.asyncio
+async def test_no_regeneration_after_credits_are_spent(tmp_path, _no_ffmpeg_assemble):
+    class _Spent(_Stub):
+        async def generate_clip(self, req, out):
+            self.calls.append(out.stem)
+            raise VideoProviderError("다운로드 실패", spent=True)
+
+    stub = _Spent()
+    await video_job.run(_shorts("하나"), tmp_path, stub)
+    assert stub.calls == ["clip0"]
