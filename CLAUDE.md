@@ -81,7 +81,7 @@ apps/web   (Next.js 14, TS, Tailwind)  ──HTTP JSON──▶  apps/agent (Fas
                               "url": null, "message": "한국어 사유" }] }
 ```
 - 기타: `GET /health`(라이선스 없이도 항상 열림), `GET /api/video/{job_id}`(MP4).
-- `video_status`: 지금은 `/api/generate` 가 영상까지 동기로 끝내서 `ready|failed|none` 만 나온다. **`pending`(비동기 영상 잡)은 이세림의 Flow 구현 PR 에서 실제로 쓰기 시작**하며, 웹은 `pending` 을 이미 처리할 수 있어야 한다.
+- `video_status`: `/api/generate` 는 텍스트를 먼저 돌려주고 영상은 `pending` 으로 이어서 만든다. 웹은 `/status` 를 폴링해 `ready|failed` 를 받는다.
 - 에러: 입력 오류 `422`, 라이선스 없음 `403`. 그 외 채널 오류는 예외가 아니라 `status:"failed"`.
 
 **계약 동기화 규칙 (가장 중요)**

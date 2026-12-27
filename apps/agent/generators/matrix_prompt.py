@@ -140,7 +140,10 @@ async def generate_shorts_script(brief: Brief) -> ShortsContent:
             hashtags=brief.hashtags,
         )
     system = (
-        "당신은 15~30초 세로 숏폼 대본 작가입니다. 장면 4~6개, 장면당 narration 1~2문장(40자 안팎).\n"
+        "당신은 30초 안팎 세로 숏폼 대본 작가입니다. 장면 4개, 장면당 narration 1문장(40자 안팎).\n"
+        "각 장면에는 video_prompt(영어, 실제로 촬영할 수 있는 한 컷과 단순한 카메라 움직임. "
+        "화면 속 글자·로고·브랜드명·얼굴 클로즈업 금지)와 dialogue(한국어 20~25자 한 문장, 사장님 말투, "
+        "첫 장면 대사가 훅, 수치·효능 약속 금지)를 함께 씁니다.\n"
         + KOREAN_RULES
     )
     biz_block = business_context.build_prompt_context(req.business_type, req.brand_name)
@@ -148,7 +151,7 @@ async def generate_shorts_script(brief: Brief) -> ShortsContent:
         f"훅: {brief.hook}\n핵심: {brief.key_points}\nCTA: {brief.cta}\n톤: {s['tone']}\n"
         + (f"\n{biz_block}\n" if biz_block else "")
         + 'JSON 스키마: {"title": str, "scenes": [{"narration": str, "on_screen_text": str, '
-        '"image_prompt": str}], "caption": str}'
+        '"image_prompt": str, "video_prompt": str, "dialogue": str}], "caption": str}'
     )
     data = await llm.complete_json(system, user)
     if not data or not data.get("scenes"):

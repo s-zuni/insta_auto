@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -33,12 +34,13 @@ from .core.schemas import (
     PublishRequest,
     PublishResponse,
     PublishResult,
+    ShortsContent,
     StoreProfile,
     VideoStatus,
     VideoStatusResponse,
 )
 from .generators.matrix_prompt import generate_all
-from .media import shorts_composer
+from .media import video_assemble, video_job
 from .publishers import instagram, naver_blog, naver_formatter, naver_image, naver_store, threads, youtube
 
 VERSION = "0.1.0"
@@ -63,6 +65,8 @@ async def block_foreign_origin(request: Request, call_next):
 
 # job_id → 최근 영상 경로 (프로세스 메모리; 로컬 단일 사용자 전제)
 _videos: dict[str, Path] = {}
+# job_id → 영상 길이(초)
+_durations: dict[str, float] = {}
 # job_id → (영상 상태, 한국어 메시지)
 _video_status: dict[str, tuple[VideoStatus, str]] = {}
 
@@ -71,7 +75,7 @@ _video_status: dict[str, tuple[VideoStatus, str]] = {}
 def health() -> HealthResponse:
     lic = check_license()
     return HealthResponse(
-        app_mode=settings.app_mode, version=VERSION, ffmpeg=shorts_composer.ffmpeg_available(),
+        app_mode=settings.app_mode, version=VERSION, ffmpeg=video_assemble.ffmpeg_available(),
         ai_configured=llm.is_configured(), license=lic.state, license_message=lic.message,  # type: ignore[arg-type]
         configured_channels={
             "instagram": bool(settings.ig_user_id and settings.ig_access_token),
@@ -83,31 +87,32 @@ def health() -> HealthResponse:
 
 
 @app.post("/api/generate", response_model=GenerateResponse, dependencies=[Depends(require_license)])
-async def generate(req: GenerateRequest) -> GenerateResponse:
+async def generate(req: GenerateRequest, background: BackgroundTasks) -> GenerateResponse:
     job_id = uuid.uuid4().hex[:12]
     content, mock = await generate_all(req)
     warnings: list[str] = []
-    video_url = None
     video_status: VideoStatus = "none"
     if mock:
         warnings.append("ANTHROPIC_API_KEY 가 없어 Mock 콘텐츠로 생성했습니다.")
     if req.render_video:
-        try:
-            path, dur = await shorts_composer.render(content.shorts, settings.output_dir / job_id)
-            content.shorts.video_path = str(path)
-            content.shorts.duration_sec = dur
-            _videos[job_id] = path
-            video_url = f"/api/video/{job_id}"
-            video_status = "ready"
-            _video_status[job_id] = ("ready", "")
-        except Exception as e:  # noqa: BLE001  (영상 실패해도 텍스트 콘텐츠는 돌려준다)
-            warnings.append(f"영상 생성 실패: {e}")
-            video_status = "failed"
-            _video_status[job_id] = ("failed", f"영상 생성 실패: {e}")
+        # 영상은 수 분 걸리므로 텍스트를 먼저 돌려주고 응답 뒤에 이어서 만든다
+        video_status = "pending"
+        _video_status[job_id] = ("pending", "영상을 만들고 있어요")
+        background.add_task(_run_video_job, job_id, content.shorts.model_copy(deep=True))
+        if settings.video_provider == "fake":
+            warnings.append("시험용(fake) 영상이에요. 단색 화면에 소리가 없습니다.")
     return GenerateResponse(
-        job_id=job_id, content=content, video_url=video_url, warnings=warnings, mock=mock,
-        video_status=video_status,
+        job_id=job_id, content=content, warnings=warnings, mock=mock, video_status=video_status,
     )
+
+
+async def _run_video_job(job_id: str, shorts: ShortsContent) -> None:
+    result = await video_job.run(shorts, settings.output_dir / job_id)
+    if result.path is not None:
+        _videos[job_id] = result.path
+    if result.duration:
+        _durations[job_id] = result.duration
+    _video_status[job_id] = (result.status, result.message)
 
 
 @app.get("/api/video/{job_id}/status", response_model=VideoStatusResponse)
@@ -132,16 +137,38 @@ def video(job_id: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4")
 
 
+def video_block_reason(rendering: bool, fake_video: bool, dry_run: bool) -> str:
+    """영상 채널을 건너뛸 한국어 사유. 빈 문자열이면 진행."""
+    if rendering:
+        return "영상을 아직 만들고 있어요"
+    if fake_video and not dry_run:
+        return "시험용(fake) 영상은 실제로 올리지 않아요"
+    return ""
+
+
 @app.post("/api/publish", response_model=PublishResponse, dependencies=[Depends(require_license)])
 async def publish(req: PublishRequest) -> PublishResponse:
     c: GeneratedContent = req.content
     # 클라이언트가 보낸 파일 경로는 믿지 않고, 업로드된 이미지 id 로만 찾는다
     for img in c.blog.images:
         img.local_path = str(naver_image.find_image_path_by_id(img.id) or "")
-    video_path = Path(c.shorts.video_path) if c.shorts.video_path else _videos.get(req.job_id)
+    # 영상 경로는 클라이언트 값 대신 서버가 만든 파일만 쓴다
+    video_path = _videos.get(req.job_id)
+    if video_path is None and re.fullmatch(r"[0-9a-f]{12}", req.job_id):  # 에이전트 재시작 후
+        saved = settings.output_dir / req.job_id / "shorts.mp4"
+        video_path = saved if saved.exists() else None
+    c.shorts.duration_sec = _durations.get(req.job_id)
+    fake_video = video_path is not None and video_path.with_suffix(".fake").exists()
+    rendering = _video_status.get(req.job_id, ("none", ""))[0] == "pending"
+
+    async def video_channel(channel, publisher) -> PublishResult:
+        if reason := video_block_reason(rendering, fake_video, req.dry_run):
+            return PublishResult(channel=channel, status="skipped", message=reason)
+        return await publisher.publish(c.shorts, video_path, req.dry_run)
+
     jobs = {
-        "instagram": lambda: instagram.publish(c.shorts, video_path, req.dry_run),
-        "youtube": lambda: youtube.publish(c.shorts, video_path, req.dry_run),
+        "instagram": lambda: video_channel("instagram", instagram),
+        "youtube": lambda: video_channel("youtube", youtube),
         "threads": lambda: threads.publish(c.threads, req.dry_run),
         "naver_blog": lambda: naver_blog.publish(c.blog, req.dry_run, job_id=req.job_id),
     }
