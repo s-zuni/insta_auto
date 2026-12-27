@@ -11,6 +11,8 @@ playwright>=1.47
 google-api-python-client>=2.140
 google-auth>=2.34
 google-auth-oauthlib>=1.2
+Pillow>=10.0
+python-multipart>=0.0.9
 
 # dev
 pytest>=8.0

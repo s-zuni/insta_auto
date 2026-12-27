@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
-from ..core import llm
+from ..core import business_context, llm
 from ..core.copy_rules import prompt_rules
 from ..core.schemas import (
     BlogContent,
@@ -68,16 +68,33 @@ class Brief:
 
 def _mock_brief(req: GenerateRequest) -> Brief:
     s = STYLE_MATRIX[req.style]
-    name = req.brand_name or f"우리 {req.business_type}"
-    return Brief(
-        hook=f"{req.topic}, 아직도 모르세요?",
-        key_points=[
+    biz = business_context.get_business_context()
+    biz_matches = business_context.matches_business(biz, req.business_type, req.brand_name)
+    name = req.brand_name.strip() or (biz.brand_name if biz_matches and biz.brand_name else f"우리 {req.business_type}")
+
+    if biz_matches:
+        key_points = [
+            f"{name} 기준으로 본 {req.topic} 핵심 정리",
+            biz.one_liner or f"{s['label']}로 풀어낸 현장 경험",
+            f"지금 바로 {name}에서 가볍게 확인해 보는 체크포인트",
+        ]
+        cta = f"더 궁금하면 {name}({biz.place_url})에서 확인해 주세요" if biz.place_url else f"더 궁금하면 {name}으로 문의 주세요"
+        raw_tags = [*biz.core_keywords[:4], req.business_type, req.topic.replace(" ", "")]
+        hashtags = list(dict.fromkeys(t for t in raw_tags if t))[:6]
+    else:
+        key_points = [
             f"{req.business_type} 사장님이 직접 알려주는 {req.topic} 핵심",
             f"{s['label']}로 풀어낸 현장 경험",
             f"{name}에서 바로 해볼 수 있는 방법",
-        ],
-        cta=f"더 궁금하면 {name}으로 문의 주세요",
-        hashtags=[req.business_type, req.topic.replace(" ", ""), "소상공인", "사장님꿀팁"],
+        ]
+        cta = f"더 궁금하면 {name}으로 문의 주세요"
+        hashtags = [req.business_type, req.topic.replace(" ", ""), "소상공인", "사장님꿀팁"]
+
+    return Brief(
+        hook=f"{req.topic}, 아직도 모르세요?",
+        key_points=key_points,
+        cta=cta,
+        hashtags=hashtags,
         req=req,
         mock=True,
     )
@@ -85,6 +102,7 @@ def _mock_brief(req: GenerateRequest) -> Brief:
 
 async def plan_brief(req: GenerateRequest) -> Brief:
     s = STYLE_MATRIX[req.style]
+    biz_block = business_context.build_prompt_context(req.business_type, req.brand_name)
     system = (
         "당신은 소상공인 전문 마케팅 기획자입니다. 한 가지 주제로 숏폼·쓰레드·블로그가 "
         "같은 메시지를 공유하도록 공통 기획안을 만듭니다.\n" + KOREAN_RULES
@@ -92,8 +110,9 @@ async def plan_brief(req: GenerateRequest) -> Brief:
     user = (
         f"업종: {req.business_type}\n브랜드: {req.brand_name or '미정'}\n주제: {req.topic}\n"
         f"스타일: {s['label']} / 각도: {s['angle']} / 훅: {s['hook']} / 톤: {s['tone']}\n"
-        f"추가정보: {req.extra_context or '없음'}\n\n"
-        'JSON 스키마: {"hook": str, "key_points": [str, str, str], "cta": str, "hashtags": [str x5]}'
+        f"추가정보: {req.extra_context or '없음'}\n"
+        + (f"\n{biz_block}\n" if biz_block else "")
+        + '\nJSON 스키마: {"hook": str, "key_points": [str, str, str], "cta": str, "hashtags": [str x5]}'
     )
     data = await llm.complete_json(system, user)
     if not data or not data.get("key_points"):
@@ -124,9 +143,11 @@ async def generate_shorts_script(brief: Brief) -> ShortsContent:
         "당신은 15~30초 세로 숏폼 대본 작가입니다. 장면 4~6개, 장면당 narration 1~2문장(40자 안팎).\n"
         + KOREAN_RULES
     )
+    biz_block = business_context.build_prompt_context(req.business_type, req.brand_name)
     user = (
         f"훅: {brief.hook}\n핵심: {brief.key_points}\nCTA: {brief.cta}\n톤: {s['tone']}\n"
-        'JSON 스키마: {"title": str, "scenes": [{"narration": str, "on_screen_text": str, '
+        + (f"\n{biz_block}\n" if biz_block else "")
+        + 'JSON 스키마: {"title": str, "scenes": [{"narration": str, "on_screen_text": str, '
         '"image_prompt": str}], "caption": str}'
     )
     data = await llm.complete_json(system, user)

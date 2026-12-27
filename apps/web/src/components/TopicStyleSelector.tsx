@@ -16,11 +16,25 @@ interface Props {
   onChange: (v: Selection) => void;
   onSubmit: () => void;
   loading: boolean;
+  customTopics?: string[];
+  businessBadge?: string;
 }
 
-export default function TopicStyleSelector({ value, onChange, onSubmit, loading }: Props) {
+export default function TopicStyleSelector({
+  value,
+  onChange,
+  onSubmit,
+  loading,
+  customTopics,
+  businessBadge,
+}: Props) {
   const industry = INDUSTRIES.find((i) => i.id === value.industryId) ?? INDUSTRIES[0];
   const set = (patch: Partial<Selection>) => onChange({ ...value, ...patch });
+  const customSet = new Set(customTopics ?? []);
+  const topicOptions = [
+    ...(customTopics ?? []),
+    ...industry.topics.filter((t) => !customSet.has(t)),
+  ];
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -41,9 +55,16 @@ export default function TopicStyleSelector({ value, onChange, onSubmit, loading 
         ))}
       </div>
 
-      <p className="mb-2 text-sm font-semibold text-slate-600">마케팅 주제 (추천 선택 또는 직접 입력)</p>
+      <p className="mb-2 text-sm font-semibold text-slate-600">
+        마케팅 주제 (추천 선택 또는 직접 입력)
+        {businessBadge && (
+          <span className="ml-2 rounded-full bg-brand-soft px-2 py-0.5 text-xs font-semibold text-brand-dark">
+            📄 {businessBadge} .md 맞춤 반영 중
+          </span>
+        )}
+      </p>
       <div className="mb-2 flex flex-wrap gap-2">
-        {industry.topics.map((t) => (
+        {topicOptions.map((t) => (
           <button
             key={t}
             onClick={() => set({ topic: t })}
@@ -51,7 +72,7 @@ export default function TopicStyleSelector({ value, onChange, onSubmit, loading 
               t === value.topic ? "border-brand bg-brand-soft text-brand-dark" : "border-slate-200 hover:border-brand"
             }`}
           >
-            {t}
+            {customSet.has(t) ? `📌 ${t}` : t}
           </button>
         ))}
       </div>

@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     naver_blog_id: str = ""
     naver_profile_dir: str = "apps/agent/.browser_profile"
     naver_headless: bool = False
+    naver_state_db: str = "apps/agent/output/naver_local.db"
+    naver_selectors_url: str = ""
+    naver_selectors_cache_ttl_sec: int = 86400
+    business_context_path: str = "BUSINESS.md"
 
     @property
     def cors_origins(self) -> list[str]:
@@ -78,8 +82,24 @@ class Settings(BaseSettings):
         return _resolve(self.naver_profile_dir)
 
     @property
+    def naver_state_db_path(self) -> Path:
+        p = _resolve(self.naver_state_db)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def blog_images_dir(self) -> Path:
+        d = self.output_dir / "blog_images"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @property
     def assets_dir(self) -> Path:
         return AGENT_DIR / "assets"
+
+    @property
+    def business_md_path(self) -> Path:
+        return _resolve(self.business_context_path)
 
 
 settings = Settings()

@@ -1,7 +1,7 @@
 """쓰레드 반말/친근한 사장님 말투 체인 생성기. 글당 500자 이내(Threads 제한)."""
 from __future__ import annotations
 
-from ..core import llm
+from ..core import business_context, llm
 from ..core.schemas import ThreadsContent
 from .matrix_prompt import KOREAN_RULES, Brief
 
@@ -25,9 +25,15 @@ async def generate(brief: Brief) -> ThreadsContent:
         "이모지 거의 없이, 첫 글은 스크롤을 멈추게 하는 한 줄 훅, 이어지는 글은 한 글당 한 가지 내용. "
         f"총 4~6개 글, 각 {MAX_LEN}자 이내, 마지막 글은 부담 없는 CTA.\n" + KOREAN_RULES
     )
+    biz_block = (
+        business_context.build_prompt_context(brief.req.business_type, brief.req.brand_name)
+        if brief.req is not None
+        else ""
+    )
     user = (
         f"훅: {brief.hook}\n핵심: {brief.key_points}\nCTA: {brief.cta}\n"
-        'JSON 스키마: {"posts": [str]}'
+        + (f"\n{biz_block}\n" if biz_block else "")
+        + 'JSON 스키마: {"posts": [str]}'
     )
     data = await llm.complete_json(system, user)
     posts = _clamp([str(p) for p in (data or {}).get("posts", [])])
