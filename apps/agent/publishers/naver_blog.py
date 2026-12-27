@@ -265,6 +265,8 @@ def _extract_blog_id_from_url(url: str) -> str:
     if not url:
         return ""
     parsed = urlparse(url)
+    if parsed.netloc not in ("blog.naver.com", "m.blog.naver.com"):
+        return ""
     qs = parse_qs(parsed.query)
     if "blogId" in qs and qs["blogId"]:
         cand = qs["blogId"][0].strip()
@@ -273,7 +275,7 @@ def _extract_blog_id_from_url(url: str) -> str:
     parts = [p for p in parsed.path.split("/") if p]
     if parts:
         first = parts[0].strip()
-        if first.lower() not in _RESERVED_BLOG_SEGMENTS and not first.lower().endswith(".naver"):
+        if first.lower() not in _RESERVED_BLOG_SEGMENTS and "." not in first:
             return first
     return ""
 
@@ -313,8 +315,11 @@ def validate(c: BlogContent, *, dry_run: bool = False) -> list[str]:
             if dt <= now:
                 errs.append("예약 발행 시간은 현재 시각 이후여야 합니다")
 
+    if opts.mode != "draft" and not (opts.allow_comment and opts.allow_search):
+        errs.append("댓글·검색 허용 끄기는 아직 자동 적용이 안 돼요. 임시저장 후 네이버에서 직접 바꿔 주세요")
+
     for img in c.images:
-        if not Path(img.local_path).is_file():
+        if not img.local_path or not Path(img.local_path).is_file():
             errs.append(f"첨부 이미지 파일을 찾을 수 없습니다: {img.filename or img.local_path}")
 
     return errs
@@ -533,7 +538,8 @@ async def login_interactive(timeout_sec: int = 180, profile_id: str = "default")
             logged_in = False
             while time.monotonic() < deadline:
                 cur_url = page.url or ""
-                if "nidlogin" not in cur_url and "naver.com" in cur_url:
+                host = urlparse(cur_url).netloc
+                if host.endswith("naver.com") and host != "nid.naver.com":
                     logged_in = True
                     break
                 await asyncio.sleep(1.0)
@@ -748,6 +754,16 @@ async def _insert_block(
     await _human_delay(0.2, 0.45)
 
 
+async def _require(frame: Any, selectors: dict[str, list[str]], key: str, label: str) -> Any:
+    """발행 옵션 컨트롤을 찾는다. 못 찾으면 기본값으로 발행되지 않도록 중단한다."""
+    loc, _ = await _resolve_locator(frame, selectors.get(key, []), timeout_ms=1500)
+    if loc is None:
+        raise NaverPublishError(
+            "SELECTOR_BROKEN", "copy_html", f"{label} 설정을 적용하지 못해 발행을 중단했어요.",
+        )
+    return loc
+
+
 async def _apply_publish_options(
     page: Any,
     frame: Any,
@@ -756,48 +772,37 @@ async def _apply_publish_options(
 ) -> None:
     opts = content.naver_options
 
-    if opts.category_name.strip():
-        cat_btn, _ = await _resolve_locator(frame, selectors.get("category_toggle", []), timeout_ms=1500)
-        if cat_btn is not None:
-            await cat_btn.click()
-            await _human_delay(0.2, 0.4)
-            cat_opts = frame.locator(selectors["category_option"][0])
-            try:
-                cnt = await cat_opts.count()
-                for i in range(cnt):
-                    txt = (await cat_opts.nth(i).inner_text()).strip()
-                    if opts.category_name.strip() in txt:
-                        await cat_opts.nth(i).click()
-                        break
-            except Exception:
-                pass
+    category = opts.category_name.strip()
+    if category:
+        await (await _require(frame, selectors, "category_toggle", "카테고리")).click()
+        await _human_delay(0.2, 0.4)
+        cat_opts = frame.locator(selectors["category_option"][0])
+        for i in range(await cat_opts.count()):
+            if category in (await cat_opts.nth(i).inner_text()).strip():
+                await cat_opts.nth(i).click()
+                break
+        else:
+            raise NaverPublishError(
+                "SELECTOR_BROKEN", "copy_html", f"카테고리 '{category}' 를 찾지 못해 발행을 중단했어요.",
+            )
 
     if opts.mode == "private":
-        priv_loc, _ = await _resolve_locator(frame, selectors.get("visibility_private", []), timeout_ms=1500)
-        if priv_loc is not None:
-            await priv_loc.click()
+        await (await _require(frame, selectors, "visibility_private", "비공개")).click()
     elif opts.mode in ("public", "scheduled"):
-        pub_loc, _ = await _resolve_locator(frame, selectors.get("visibility_public", []), timeout_ms=1500)
-        if pub_loc is not None:
-            await pub_loc.click()
+        await (await _require(frame, selectors, "visibility_public", "전체공개")).click()
 
-    if opts.mode == "scheduled" and opts.scheduled_at:
+    if opts.mode == "scheduled":
         dt = _parse_schedule_datetime(opts.scheduled_at)
-        res_loc, _ = await _resolve_locator(frame, selectors.get("schedule_radio", []), timeout_ms=1500)
-        if res_loc is not None:
-            await res_loc.click()
-            await _human_delay(0.2, 0.4)
-        if dt is not None:
-            date_loc, _ = await _resolve_locator(frame, selectors.get("schedule_date", []), timeout_ms=1500)
-            if date_loc is not None:
-                await date_loc.fill(dt.strftime("%Y-%m-%d"))
-            hour_loc, _ = await _resolve_locator(frame, selectors.get("schedule_hour", []), timeout_ms=1500)
-            if hour_loc is not None:
-                await hour_loc.select_option(f"{dt.hour:02d}")
-            min_loc, _ = await _resolve_locator(frame, selectors.get("schedule_minute", []), timeout_ms=1500)
-            if min_loc is not None:
-                minute_val = f"{(dt.minute // 10) * 10:02d}"
-                await min_loc.select_option(minute_val)
+        if dt is None:
+            raise NaverPublishError("SELECTOR_BROKEN", "copy_html", "예약 시간이 없어 발행을 중단했어요.")
+        await (await _require(frame, selectors, "schedule_radio", "예약")).click()
+        await _human_delay(0.2, 0.4)
+        date_loc = await _require(frame, selectors, "schedule_date", "예약 날짜")
+        await date_loc.fill(dt.strftime("%Y-%m-%d"))
+        hour_loc = await _require(frame, selectors, "schedule_hour", "예약 시각(시)")
+        await hour_loc.select_option(f"{dt.hour:02d}")
+        min_loc = await _require(frame, selectors, "schedule_minute", "예약 시각(분)")
+        await min_loc.select_option(f"{(dt.minute // 10) * 10:02d}")
 
     tag_loc, _ = await _resolve_locator(frame, selectors.get("tag_input", []), timeout_ms=1500)
     if tag_loc is not None:
@@ -818,7 +823,7 @@ async def publish(content: BlogContent, dry_run: bool = True, job_id: str = "") 
         content.body_markdown,
         images=content.images,
         store_profile=profile,
-        append_signature=opts.append_store_signature,
+        append_signature=opts.append_store_signature and naver_store.has_saved_profile(),
         title=content.title,
     )
 
@@ -916,7 +921,10 @@ async def publish(content: BlogContent, dry_run: bool = True, job_id: str = "") 
                     raise NaverPublishError("SELECTOR_BROKEN", "copy_html", "임시저장 버튼을 찾지 못했습니다.")
                 await save_loc.click()
                 await asyncio.sleep(1.5)
-                msg = f"네이버 블로그 임시저장 완료! (사진 {len(prepared_images)}장 포함)"
+                msg = (
+                    f"임시저장 버튼을 눌렀어요 (사진 {len(prepared_images)}장). "
+                    "네이버에서 저장됐는지 확인해 주세요. 태그·카테고리는 발행할 때 직접 골라 주세요."
+                )
             else:
                 pub_open, _ = await _resolve_locator(frame, selectors["publish_open"], timeout_ms=3000)
                 if pub_open is None:
@@ -936,8 +944,12 @@ async def publish(content: BlogContent, dry_run: bool = True, job_id: str = "") 
                     result_url = page.url
                 except Exception:
                     await page.wait_for_load_state("networkidle", timeout=10000)
-                    if "Redirect=Write" not in (page.url or ""):
-                        result_url = page.url
+                    if "Redirect=Write" in (page.url or ""):
+                        raise NaverPublishError(
+                            "SELECTOR_BROKEN", "open_browser",
+                            "발행됐는지 확인하지 못했어요. 다시 시도하기 전에 블로그에 글이 올라갔는지 꼭 확인해 주세요.",
+                        ) from None
+                    result_url = page.url
                 msg = f"{mode_label} 완료!"
 
             naver_store.record_publish("default", job_id, content.title, opts.mode, "ok", result_url, msg)

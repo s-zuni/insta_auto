@@ -311,3 +311,43 @@ def test_repo_business_md_valid_and_clean():
     assert profile.store_name == "MBTIJU (엠비티아이주)"
     assert profile.place_url == "https://www.mbtiju.com"
     assert "3년 심층 사주 리포트" in profile.signature_text
+
+
+class _EmptyFrame:
+    """어떤 셀렉터도 매칭되지 않는 화면."""
+
+    def locator(self, _selector: str):
+        class _Loc:
+            first = None
+
+            async def count(self) -> int:
+                return 0
+
+            async def wait_for(self, **_kw) -> None:
+                raise TimeoutError
+
+        loc = _Loc()
+        loc.first = loc
+        return loc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["private", "public", "scheduled"])
+async def test_publish_stops_when_option_control_is_missing(mode: str):
+    post = BlogContent(
+        title="t", body_markdown="b",
+        naver_options=NaverPublishOptions(mode=mode, scheduled_at="2999-01-01T10:00"),
+    )
+    with pytest.raises(naver_blog.NaverPublishError):
+        await naver_blog._apply_publish_options(None, _EmptyFrame(), naver_blog.SELECTORS, post)
+
+
+def test_blog_id_is_taken_only_from_blog_host():
+    assert naver_blog._extract_blog_id_from_url("https://nid.naver.com/nidlogin.login") == ""
+    assert naver_blog._extract_blog_id_from_url("https://blog.naver.com/myshop") == "myshop"
+
+
+def test_duplicate_slot_numbers_keep_every_photo():
+    images = [BlogImageItem(id=i, local_path=i) for i in ("a", "b")]
+    blocks = naver_formatter.markdown_to_blocks("[IMAGE:1 | x]\n[IMAGE:1 | y]", images=images)
+    assert [b.image.id for b in blocks if b.kind == "image" and b.image] == ["a", "b"]

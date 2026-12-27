@@ -246,7 +246,7 @@ export default function NaverBlogPanel({
             <button
               type="button"
               onClick={() =>
-                insertSnippet(`[IMAGE:${slots.length + 1} | 사진 설명을 적으세요]`)
+                insertSnippet(`[IMAGE:${Math.max(0, ...slots.map((s) => s.slotIndex)) + 1} | 사진 설명을 적으세요]`)
               }
               className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:border-brand"
             >

@@ -283,3 +283,9 @@ def test_business_context_api_and_tailored_generation(_isolated_naver_storage):
         c["shorts"]["caption"],
     ]
     assert [v for t in all_texts for v in find_violations(t)] == []
+
+
+def test_foreign_origin_and_host_are_rejected():
+    r = client.post("/api/generate", json=REQ, headers={"Origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert client.get("/health", headers={"Host": "evil.example"}).status_code == 400

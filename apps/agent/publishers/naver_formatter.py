@@ -120,14 +120,14 @@ def _match_slot_images(
     used_ids: set[str] = set()
     unfilled = 0
 
-    for slot in slots:
+    for pos, slot in enumerate(slots):
         chosen = by_slot.get(slot.slot_index)
         if chosen is not None and chosen.id not in used_ids:
-            matched_by_line_slot[slot.slot_index] = chosen
+            matched_by_line_slot[pos] = chosen
             used_ids.add(chosen.id)
         elif unassigned:
             chosen = unassigned.pop(0)
-            matched_by_line_slot[slot.slot_index] = chosen
+            matched_by_line_slot[pos] = chosen
             used_ids.add(chosen.id)
         else:
             unfilled += 1
@@ -165,7 +165,7 @@ def markdown_to_blocks(
     matched_slots, leftover_images, _ = _match_slot_images(body_markdown, img_list)
 
     slots = extract_image_slots(body_markdown)
-    slot_iter = iter(slots)
+    slot_iter = iter(range(len(slots)))
     blocks: list[EditorBlock] = []
     seen_first_content = False
 
@@ -183,9 +183,9 @@ def markdown_to_blocks(
         seen_first_content = True
 
         if IMAGE_SLOT_LINE_RE.match(stripped):
-            slot = next(slot_iter, None)
-            if slot is not None and slot.slot_index in matched_slots:
-                blocks.append(EditorBlock(kind="image", image=matched_slots[slot.slot_index]))
+            pos = next(slot_iter, None)
+            if pos is not None and pos in matched_slots:
+                blocks.append(EditorBlock(kind="image", image=matched_slots[pos]))
             # 사진이 매칭되지 않은 슬롯은 생략해 마커 문구가 발행되지 않도록 함
             continue
 

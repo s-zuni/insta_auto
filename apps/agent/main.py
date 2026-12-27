@@ -8,9 +8,10 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
 from .core import business_context, llm
 from .core.config import settings
@@ -46,6 +47,19 @@ app = FastAPI(title="insta_auto local agent", version=VERSION)
 app.add_middleware(
     CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"],
 )
+
+# DNS rebinding 방지: 로컬 이름으로 온 요청만 받는다 ("testserver" 는 테스트 클라이언트)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+
+@app.middleware("http")
+async def block_foreign_origin(request: Request, call_next):
+    """다른 웹사이트가 로컬 에이전트를 몰래 조작하지 못하게 한다 (preflight 없는 POST 포함)."""
+    origin = request.headers.get("origin")
+    if origin and request.method not in ("GET", "HEAD", "OPTIONS") and origin not in settings.cors_origins:
+        return JSONResponse({"detail": "허용되지 않은 출처예요"}, status_code=403)
+    return await call_next(request)
+
 
 # job_id → 최근 영상 경로 (프로세스 메모리; 로컬 단일 사용자 전제)
 _videos: dict[str, Path] = {}
@@ -121,6 +135,9 @@ def video(job_id: str) -> FileResponse:
 @app.post("/api/publish", response_model=PublishResponse, dependencies=[Depends(require_license)])
 async def publish(req: PublishRequest) -> PublishResponse:
     c: GeneratedContent = req.content
+    # 클라이언트가 보낸 파일 경로는 믿지 않고, 업로드된 이미지 id 로만 찾는다
+    for img in c.blog.images:
+        img.local_path = str(naver_image.find_image_path_by_id(img.id) or "")
     video_path = Path(c.shorts.video_path) if c.shorts.video_path else _videos.get(req.job_id)
     jobs = {
         "instagram": lambda: instagram.publish(c.shorts, video_path, req.dry_run),

@@ -66,6 +66,12 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def has_saved_profile(profile_id: str = "default") -> bool:
+    with _connect() as conn:
+        row = conn.execute("SELECT 1 FROM store_profiles WHERE profile_id = ?", (profile_id,)).fetchone()
+    return row is not None
+
+
 def get_store_profile(profile_id: str = "default") -> StoreProfile:
     """저장된 매장 프로필 조회 (없으면 BUSINESS.md 또는 기본 빈 프로필 반환)."""
     with _connect() as conn:
